@@ -1,6 +1,7 @@
 import { openBridge } from './bridge'
 import { currentProtocolEnvironment } from './environment'
 import type { WalletKit } from './walletkit'
+import type { SelfieCheckDiagnosticAttempt } from './selfie-check-debug-report'
 import { abortable } from './async'
 import { parseConnector, returnUrl } from './connector'
 import {
@@ -8,16 +9,18 @@ import {
 	parsePayload,
 	validateSignature,
 	checkExpiry,
+	type Payload,
 	type ProofRequest,
 } from './proof-request'
 
 export type IncomingRequest = {
 	proof: ProofRequest
 	label: string
+	environment: Payload['environment']
 	returnUrl?: string
 	unsupportedReason?: string
 	validate: (signal: AbortSignal) => Promise<void>
-	deliver: (proof: string, signal: AbortSignal) => Promise<void>
+	deliver: (proof: string, signal: AbortSignal, diagnostic?: SelfieCheckDiagnosticAttempt) => Promise<void>
 	cancel: (signal: AbortSignal) => Promise<void>
 }
 
@@ -48,6 +51,7 @@ export async function loadIncomingRequest(
 	return {
 		proof: payload.proof_request,
 		label: payload.proof_request.rp_id,
+		environment: payload.environment,
 		returnUrl: callback,
 		unsupportedReason: payload.require_user_presence
 			? 'This request requires World App user presence verification. The web authenticator does not implement that check.'
@@ -57,7 +61,8 @@ export async function loadIncomingRequest(
 		validate: async signal => {
 			await validateSignature(payload.proof_request, signal, environment)
 		},
-		deliver: async (proof, signal) => {
+		deliver: async (proof, signal, diagnostic) => {
+			diagnostic?.enter('proof_validate')
 			const response = JSON.parse(proof) as {
 				id?: unknown
 				error?: unknown
@@ -72,6 +77,7 @@ export async function loadIncomingRequest(
 			)
 				throw new Error('WalletKit returned an error or mismatched proof response.')
 			checkExpiry(payload.proof_request)
+			diagnostic?.enter('proof_share')
 			await bridge.send({ proof_response: response }, signal)
 		},
 		cancel: signal => bridge.send({ error_code: 'verification_rejected' }, signal),

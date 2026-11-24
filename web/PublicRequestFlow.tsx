@@ -1,5 +1,6 @@
-import { lazy, Suspense, use, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { RequestControlsContext } from "./AppShell";
+import { lazy, Suspense, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import type { DiagnosticOutcome, DiagnosticStage } from "./lib/selfie-check-debug-report-schema";
+import { RequestControlsContext, SelfieCheckDiagnosticsContext } from "./AppShell";
 import { RequestIntro } from "./components/RequestIntro";
 import { RequestCompletion } from "./components/RequestCompletion";
 import { ProcessingStatus, type EndAction } from "./components/ProcessingStatus";
@@ -11,12 +12,14 @@ import type { WalletKit } from "./lib/walletkit";
 import { abortable, onAbort } from "./lib/async";
 import { createPoseGuardEnrollment, holdingBusy, selfieIssuer, type RunPoseGuard } from "./lib/poseguard/enrollment";
 import { ProofReplayedError, proveAndDeliver } from "./lib/prove";
+import type { SelfieCheckDiagnosticAttempt } from "./lib/selfie-check-debug-report";
 import { captureFrame, requestFrame } from "./components/styles";
 
 const SelfieCheck = lazy(() => import("./components/SelfieCheck"));
 // Shown once a credential is in the wallet, while the proof is created and sent.
 const PROVING = { title: "Credential received", hint: "Generating proof" };
 const APP_NOT_NOTIFIED = "The requesting app could not be notified. Return there to start again.";
+const REQUEST_EXPIRED = { type: "expired", reason: "request_expired" } as const;
 
 type Flow =
   | { stage: "intro" | "proving" | "all-set" | "cancelled" | "expired" | "replayed" | "unavailable" | "handed-off" }
@@ -53,17 +56,42 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
     setControlsHidden(proving);
     return () => setControlsHidden(false);
   }, [proving, setControlsHidden]);
+  const diagnostics = use(SelfieCheckDiagnosticsContext);
+  const activeDiagnostic = useRef<SelfieCheckDiagnosticAttempt | undefined>(undefined);
+  const startReport = useMemo(() => incoming ? diagnostics?.forRequest(incoming.environment) : undefined, [diagnostics, incoming]);
+  const beginDiagnosticAttempt = useCallback((stage: DiagnosticStage) => {
+    activeDiagnostic.current = startReport?.(stage);
+    return activeDiagnostic.current;
+  }, [startReport]);
+  const beginCaptureDiagnostic = useCallback(() => {
+    const active = activeDiagnostic.current;
+    if (!active || active.finished) return beginDiagnosticAttempt("capture");
+    active.enter("capture");
+    return active;
+  }, [beginDiagnosticAttempt]);
+  const finishDiagnostic = useCallback((outcome: DiagnosticOutcome) => {
+    if (!incoming || failed || unsupported) return;
+    (activeDiagnostic.current ?? beginDiagnosticAttempt("request"))?.finish(outcome);
+  }, [beginDiagnosticAttempt, failed, incoming, unsupported]);
 
   const stop = useCallback(() => {
     operation.current?.abort(new DOMException("The request flow stopped.", "AbortError")); operation.current = null;
     session.current?.dispose(); session.current = null;
   }, []);
   useEffect(() => {
-    const leave = () => { stop(); declining.current?.abort(); };
+    const cleanup = () => { activeDiagnostic.current?.finish(); stop(); declining.current?.abort(); };
+    const leave = () => {
+      activeDiagnostic.current?.finish({ type: "interrupted", reason: "page_left" });
+      cleanup();
+    };
     window.addEventListener("pagehide", leave);
-    return () => { leave(); window.removeEventListener("pagehide", leave); };
+    return () => { cleanup(); window.removeEventListener("pagehide", leave); };
   }, [stop]);
-  useEffect(() => { if (expired) stop(); }, [expired, stop]);
+  useEffect(() => {
+    if (!expired) return;
+    finishDiagnostic(REQUEST_EXPIRED);
+    stop();
+  }, [expired, finishDiagnostic, stop]);
 
   /**
    * Ends the request on a final screen. A request handed off to another tab sends the app
@@ -92,12 +120,16 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
   }, [end]);
 
   /** Proves and delivers. Resolves false when this action was proved before. */
-  const answer = useCallback(async (request: IncomingRequest, wallet: WalletKit, signal: AbortSignal): Promise<boolean> => {
+  const answer = useCallback(async (
+    request: IncomingRequest, wallet: WalletKit, signal: AbortSignal, diagnostic: SelfieCheckDiagnosticAttempt | undefined,
+  ): Promise<boolean> => {
     try {
-      await proveAndDeliver(request, wallet, signal);
+      await proveAndDeliver(request, wallet, signal, diagnostic);
+      diagnostic?.finish();
       return true;
     } catch (cause) {
       if (!(cause instanceof ProofReplayedError)) throw cause;
+      diagnostic?.finish({ type: "rejected", reason: "nullifier_replay" });
       end("replayed");
       return false;
     }
@@ -108,6 +140,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
     if (loading || !incoming || failed || expired || unsupported || flow.stage !== "intro" || operation.current) return;
     const controller = new AbortController();
     operation.current = controller;
+    const diagnostic = beginDiagnosticAttempt("passkey");
     const deadline = AbortSignal.any([controller.signal, AbortSignal.timeout(310_000)]);
     setReturnUrl(incoming.returnUrl);
     setOpening(true); setOpenProgress("Opening authenticator…");
@@ -119,9 +152,14 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
         if (deadline.aborted) { value.dispose(); deadline.throwIfAborted(); }
         // Another tab took the wallet and has already stopped its worker here.
         session.current = value;
-        onAbort(value.takenOver, () => { if (session.current === value) end("handed-off"); });
+        onAbort(value.takenOver, () => {
+          if (session.current !== value) return;
+          activeDiagnostic.current?.finish();
+          end("handed-off");
+        });
         return value;
       }), deadline);
+      diagnostic?.enter("wallet_ready");
       const ready = await abortable(current.ready, deadline);
       if ("error" in ready) throw ready.error;
       const credentials = await checkRequestCredentials(incoming, ready.wallet, deadline);
@@ -132,12 +170,13 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
         setFlow({ stage: "proving" });
         const release = await current.holdBusy();
         try {
-          if (await answer(incoming, ready.wallet, deadline)) end("all-set");
+          if (await answer(incoming, ready.wallet, deadline, diagnostic)) end("all-set");
         } finally { release(); }
         return;
       }
       const issuer = selfieIssuer();
       if (!issuer || !credentials.canEnrollSelfie) {
+        diagnostic?.finish();
         void decline(incoming, "unavailable");
         return;
       }
@@ -148,17 +187,22 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
       setFlow({ stage: "capture", enroll: holdingBusy(enroll, () => current.holdBusy(), async (signal, update) => {
         update({ phase: "checking", ...PROVING, progress: 1, cameraReady: false });
         // A replayed action replaces the capture screen, so its outcome is never shown.
-        if (await answer(incoming, ready.wallet, AbortSignal.any([signal, controller.signal]))) { stop(); onDispose(); }
+        if (await answer(incoming, ready.wallet, AbortSignal.any([signal, controller.signal]), activeDiagnostic.current)) { stop(); onDispose(); }
       }, controller.signal) });
     } catch (cause) {
       if (controller.signal.aborted) return;
+      if (cause instanceof WalletTakenOverError) diagnostic?.finish();
+      else diagnostic?.fail(cause);
       if (cause instanceof RequestExpiredError) end("expired");
       else if (cause instanceof WalletTakenOverError) end("handed-off");
       else { stop(); setFlow({ stage: "error", detail: walletOpenErrorMessage(cause) }); }
     } finally { setOpening(false); }
-  }, [loading, incoming, failed, expired, unsupported, flow.stage, onUnlock, onDispose, stop, end, answer, decline]);
+  }, [loading, incoming, failed, expired, unsupported, flow.stage, onUnlock, onDispose, stop, end, answer, decline, beginDiagnosticAttempt]);
 
-  const cancel = () => { if (incoming) void decline(incoming, "cancelled"); else end("cancelled"); };
+  const cancel = () => {
+    finishDiagnostic({ type: "cancelled", reason: "user_cancelled" });
+    if (incoming) void decline(incoming, "cancelled"); else end("cancelled");
+  };
   const endAction: EndAction | undefined = returnUrl ? { label: "Return to the app", href: returnUrl } : undefined;
 
   if (flow.stage === "error") return <div className={requestFrame}>
@@ -185,7 +229,8 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
     </section>}
     {flow.stage === "capture" && <Suspense fallback={<p className="sr-only" role="status">Opening Proof of Presence…</p>}>
       <div data-request-destination className={captureFrame} data-testid="request-frame">
-        <SelfieCheck fromRequest onClose={cancel} backLabel="Cancel check" enroll={flow.enroll} endAction={endAction} />
+        <SelfieCheck fromRequest onClose={cancel} backLabel="Cancel check" enroll={flow.enroll} endAction={endAction}
+          beginDiagnosticAttempt={beginCaptureDiagnostic} />
       </div>
     </Suspense>}
     {(intro || departingRequester !== undefined) && <div
