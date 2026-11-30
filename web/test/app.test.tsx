@@ -129,7 +129,11 @@ test("a first visit sees the consent screen before the home page, and the choice
   expect(saved).toEqual(["granted", "denied"]);
 });
 
-test.each(["Accept", "Decline"] as const)("a request waits for %s, then reports camera entry only with consent", async choice => {
+test.each([
+  ["Accept", false],
+  ["Accept", true],
+  ["Decline", false],
+] as const)("a request waits for %s, then reports visible camera entry (starts hidden: %s)", async (choice, startsHidden) => {
   const f = await fixture(11);
   const consent: ConsentClient = { read: async () => "unset", save: async choice => choice };
   const previousToken = process.env.VITE_POSTHOG_PROJECT_TOKEN;
@@ -138,6 +142,9 @@ test.each(["Accept", "Decline"] as const)("a request waits for %s, then reports 
   const warn = spyOn(console, "warn").mockImplementation(() => {});
   const runCapture = mock(async () => { throw new DOMException("Access denied.", "NotAllowedError"); });
   const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(runCapture));
+  let hidden = startsHidden;
+  const previousHidden = Object.getOwnPropertyDescriptor(document, "hidden");
+  Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
   try {
     const view = render(<AuthenticatorAppV1 services={f.services} consent={consent} />);
     expect(await view.findByRole("heading", { name: "Help improve World ID" })).toBeTruthy();
@@ -149,6 +156,11 @@ test.each(["Accept", "Decline"] as const)("a request waits for %s, then reports 
     expect(post).not.toHaveBeenCalled();
     fireEvent.click(await view.findByRole("button", { name: "Continue" }));
     expect(await view.findByRole("region", { name: "Selfie capture" })).toBeTruthy();
+    if (startsHidden) {
+      expect(post).not.toHaveBeenCalled();
+      hidden = false;
+      fireEvent(document, new Event("visibilitychange"));
+    }
     const retry = await view.findByRole("button", { name: "Try again" });
     expect(f.calls.unlocked).toBe(1);
 
@@ -179,6 +191,8 @@ test.each(["Accept", "Decline"] as const)("a request waits for %s, then reports 
     await waitFor(() => expect(runCapture).toHaveBeenCalledTimes(2));
     expect(post).toHaveBeenCalledTimes(choice === "Accept" ? 1 : 0);
   } finally {
+    if (previousHidden) Object.defineProperty(document, "hidden", previousHidden);
+    else Reflect.deleteProperty(document, "hidden");
     enrollment.mockRestore();
     warn.mockRestore();
     post.mockRestore();
