@@ -6,6 +6,8 @@ const rpEvent = z.strictObject({
 });
 
 export const AnalyticsEvents = {
+  /** A verified request became visible with analytics consent. */
+  proof_of_presence_request_opened: rpEvent,
   /** The Presence Check camera screen became visible. */
   presence_check_initiated: rpEvent,
   /** The TEE rejected one capture attempt. */
@@ -16,7 +18,10 @@ export const AnalyticsEvents = {
   /** The wallet saved the new Proof of Presence credential. */
   presence_check_succeeded: rpEvent,
   /** The Bridge accepted the encrypted proof response. */
-  proof_of_presence_sharing_success: rpEvent,
+  proof_of_presence_sharing_success: rpEvent.extend({
+    /** Whether the wallet already held the credential or enrolled it for this request. */
+    credential_source: z.enum(["existing", "enrolled"]),
+  }),
 } as const;
 
 export type AnalyticsEventName = keyof typeof AnalyticsEvents;

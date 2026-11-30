@@ -133,10 +133,10 @@ test.each([
   ["Accept", false],
   ["Accept", true],
   ["Decline", false],
-] as const)("a request waits for %s, then reports visible camera entry (starts hidden: %s)", async (choice, startsHidden) => {
+] as const)("a request waits for %s, then reports visible request and camera entry (starts hidden: %s)", async (choice, startsHidden) => {
   const f = await fixture(11);
   const consent: ConsentClient = { read: async () => "unset", save: async choice => choice };
-  const { post, restore } = mockAnalyticsPost(503);
+  const { post, events, restore } = mockAnalyticsPost(503);
   const warn = spyOn(console, "warn").mockImplementation(() => {});
   const runCapture = mock(async () => { throw new DOMException("Access denied.", "NotAllowedError"); });
   const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(runCapture));
@@ -151,7 +151,9 @@ test.each([
     fireEvent.click(view.getByRole("button", { name: choice }));
     expect(await view.findByRole("heading", { name: /^Request from / })).toBeTruthy();
     expect(f.calls.unlocked).toBe(0);
-    expect(post).not.toHaveBeenCalled();
+    expect(events().map(payload => payload.event)).toEqual(
+      choice === "Accept" && !startsHidden ? ["proof_of_presence_request_opened"] : [],
+    );
     fireEvent.click(await view.findByRole("button", { name: "Continue" }));
     expect(await view.findByRole("region", { name: "Presence Check capture" })).toBeTruthy();
     if (startsHidden) {
@@ -163,8 +165,8 @@ test.each([
     expect(f.calls.unlocked).toBe(1);
 
     if (choice === "Accept") {
-      expect(post).toHaveBeenCalledTimes(1);
-      const [url, options] = post.mock.calls[0]!;
+      expect(events().map(payload => payload.event)).toEqual(["proof_of_presence_request_opened", "presence_check_initiated"]);
+      const [url, options] = post.mock.calls[1]!;
       expect(url).toBe(ENVIRONMENTS.staging.posthogBatchUrl);
       expect(options).toMatchObject({ method: "POST", credentials: "omit", referrerPolicy: "no-referrer" });
       const payload = JSON.parse(String(options?.body));
@@ -193,7 +195,7 @@ test.each([
 
     fireEvent.click(retry);
     await waitFor(() => expect(runCapture).toHaveBeenCalledTimes(2));
-    expect(post).toHaveBeenCalledTimes(choice === "Accept" ? 1 : 0);
+    expect(post).toHaveBeenCalledTimes(choice === "Accept" ? 2 : 0);
   } finally {
     if (previousHidden) Object.defineProperty(document, "hidden", previousHidden);
     else Reflect.deleteProperty(document, "hidden");
@@ -205,7 +207,7 @@ test.each([
 
 test.each(["granted", "denied"] as const)("Presence Check reports a single RP funnel with %s consent", async choice => {
   const f = await fixture(11);
-  const { post, restore } = mockAnalyticsPost(200);
+  const { events, restore } = mockAnalyticsPost(200);
   const warn = spyOn(console, "warn").mockImplementation(() => {});
   const consent: ConsentClient = { read: async () => choice, save: async choice => choice };
   let attempts = 0;
@@ -217,9 +219,9 @@ test.each(["granted", "denied"] as const)("Presence Check reports a single RP fu
     f.issue();
     return "completed";
   }));
-  const events = () => post.mock.calls.map(([, options]) => JSON.parse(String(options?.body)).batch[0]);
   const names = () => events().map(payload => payload.event);
   const throughEnrollment = [
+    "proof_of_presence_request_opened",
     "presence_check_initiated",
     "presence_check_failed",
     "presence_check_failed",
@@ -249,9 +251,10 @@ test.each(["granted", "denied"] as const)("Presence Check reports a single RP fu
         expect(payload.distinct_id).toBe(id);
         expect(payload.properties).toMatchObject({ rp_id: f.incoming.proof.rp_id, partner_session_id: id, $session_id: id });
       }
-      expect(payloads[1].properties).toMatchObject({ reason: "quality_rejected" });
-      expect(payloads[1].properties).not.toHaveProperty("stage");
-      expect(payloads[2].properties).toMatchObject({ reason: "challenge_rejected" });
+      expect(payloads[2].properties).toMatchObject({ reason: "quality_rejected" });
+      expect(payloads[2].properties).not.toHaveProperty("stage");
+      expect(payloads[3].properties).toMatchObject({ reason: "challenge_rejected" });
+      expect(payloads[5].properties).toMatchObject({ credential_source: "enrolled" });
     }
   } finally {
     enrollment.mockRestore();
@@ -381,9 +384,13 @@ test.each(["saved", "replayed", "undelivered", "no issuer", "ineligible", "walle
   const issuer = spyOn(poseGuard, "selfieIssuer");
   if (outcome === "no issuer") issuer.mockReturnValue(undefined);
   const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment");
+  const { events, restore } = mockAnalyticsPost(200);
+  const consent: ConsentClient = { read: async () => "granted", save: async choice => choice };
   try {
-    const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
-    fireEvent.click(await view.findByRole("button", { name: "Continue" }));
+    const view = render(<AuthenticatorAppV1 services={f.services} consent={consent} />);
+    const continueButton = await view.findByRole("button", { name: "Continue" });
+    expect(events().map(payload => payload.event)).toEqual(["proof_of_presence_request_opened"]);
+    fireEvent.click(continueButton);
     if (outcome === "saved") {
       const allSet = await view.findByTestId("all-set", undefined, { timeout: 3_000 });
       expect([...allSet.querySelectorAll("a")].map(link => link.getAttribute("href"))).toContain("https://rp.example/done");
@@ -407,20 +414,36 @@ test.each(["saved", "replayed", "undelivered", "no issuer", "ineligible", "walle
     expect(enrollment).not.toHaveBeenCalled();
     expect(view.queryByRole("region", { name: "Presence Check capture" })).toBeNull();
     expect(f.calls.terminated).toBe(1);
+    const payloads = events();
+    expect(payloads.map(payload => payload.event)).toEqual(outcome === "saved"
+      ? ["proof_of_presence_request_opened", "proof_of_presence_sharing_success"]
+      : ["proof_of_presence_request_opened"]);
+    if (outcome === "saved") {
+      expect(payloads[1].distinct_id).toBe(payloads[0].distinct_id);
+      expect(payloads[1].properties).toMatchObject({ rp_id: f.incoming.proof.rp_id, credential_source: "existing" });
+    }
   } finally {
     issuer.mockRestore();
     enrollment.mockRestore();
+    restore();
   }
 });
 
 test("public non-Selfie requests stop before capture or wallet access", async () => {
   const f = await fixture(1);
-  const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
-  expect(await view.findByRole("heading", { name: "This request isn’t supported here" })).toBeTruthy();
-  expect(view.queryByRole("button", { name: "Continue" })).toBeNull();
-  expect(view.queryByRole("button", { name: /passkey|Approve/ })).toBeNull();
-  expect(view.queryByRole("region", { name: "Presence Check capture" }) === null).toBe(true);
-  expect(f.calls.listed).toBe(0);
+  const { post, restore } = mockAnalyticsPost(200);
+  const consent: ConsentClient = { read: async () => "granted", save: async choice => choice };
+  try {
+    const view = render(<AuthenticatorAppV1 services={f.services} consent={consent} />);
+    expect(await view.findByRole("heading", { name: "This request isn’t supported here" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Continue" })).toBeNull();
+    expect(view.queryByRole("button", { name: /passkey|Approve/ })).toBeNull();
+    expect(view.queryByRole("region", { name: "Presence Check capture" }) === null).toBe(true);
+    expect(f.calls.listed).toBe(0);
+    expect(post).not.toHaveBeenCalled();
+  } finally {
+    restore();
+  }
 });
 
 test("public cancellation closes the request even when the bridge is unavailable", async () => {
@@ -758,6 +781,7 @@ function mockAnalyticsPost(status: number) {
   const post = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status }));
   return {
     post,
+    events: () => post.mock.calls.map(([, options]) => JSON.parse(String(options?.body)).batch[0]),
     restore() {
       post.mockRestore();
       if (previousToken === undefined) delete process.env.VITE_POSTHOG_PROJECT_TOKEN;

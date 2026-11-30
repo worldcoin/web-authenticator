@@ -1,4 +1,4 @@
-import { lazy, Suspense, use, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, use, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AnalyticsConsentContext, CaptureScreenContext } from "./AppShell";
 import { RequestIntro } from "./components/RequestIntro";
 import { RequestCompletion } from "./components/RequestCompletion";
@@ -20,9 +20,10 @@ const PresenceCheck = lazy(() => import("./components/PresenceCheck"));
 const PROVING = { title: "Credential received", hint: "Generating proof" };
 const APP_NOT_NOTIFIED = "The requesting app could not be notified. Return there to start again.";
 
+type CredentialSource = AnalyticsEventProperties<"proof_of_presence_sharing_success">["credential_source"];
 type Flow =
   | { stage: "intro" | "proving" | "all-set" | "cancelled" | "expired" | "replayed" | "unavailable" | "handed-off" }
-  | { stage: "capture"; enroll: RunPoseGuard; analytics: ReturnType<typeof createPresenceCheckAnalytics> }
+  | { stage: "capture"; enroll: RunPoseGuard }
   | { stage: "error"; detail: string };
 
 /**
@@ -50,14 +51,18 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
   const unsupported = incoming ? publicRequestUnsupportedReason(incoming) : undefined;
   const analyticsConsent = use(AnalyticsConsentContext);
   const setCaptureActive = use(CaptureScreenContext);
-  const analytics = flow.stage === "capture" ? flow.analytics : undefined;
+  const analytics = useMemo(() => incoming && createRequestAnalytics(incoming), [incoming]);
+
+  useEffect(() => {
+    if (!analytics || !analyticsConsent || loading || failed || expired || unsupported) return;
+    return analytics.enable();
+  }, [analytics, analyticsConsent, loading, failed, expired, unsupported]);
 
   // The screen calls this before starting its first attempt.
   const setRequestCaptureActive = useCallback((active: boolean) => {
     setCaptureActive(active);
-    if (active && analyticsConsent && incoming && !expired) analytics?.enable();
-    else analytics?.disable();
-  }, [setCaptureActive, analytics, analyticsConsent, incoming, expired]);
+    analytics?.setCameraActive(active);
+  }, [setCaptureActive, analytics]);
 
   const stop = useCallback(() => {
     operation.current?.abort(new DOMException("The request flow stopped.", "AbortError")); operation.current = null;
@@ -97,16 +102,17 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
   }, [end]);
 
   /** Proves and delivers. Resolves false when this action was proved before. */
-  const answer = useCallback(async (request: IncomingRequest, wallet: WalletKit, signal: AbortSignal): Promise<boolean> => {
+  const answer = useCallback(async (request: IncomingRequest, wallet: WalletKit, signal: AbortSignal, credentialSource: CredentialSource): Promise<boolean> => {
     try {
       await proveAndDeliver(request, wallet, signal);
-      return true;
     } catch (cause) {
       if (!(cause instanceof ProofReplayedError)) throw cause;
       end("replayed");
       return false;
     }
-  }, [end]);
+    analytics?.capture("proof_of_presence_sharing_success", { rp_id: request.proof.rp_id, credential_source: credentialSource });
+    return true;
+  }, [analytics, end]);
 
   const start = useCallback(async () => {
     // The request screen's Continue tap is the gesture that opens the passkey.
@@ -136,7 +142,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
         setFlow({ stage: "proving" });
         const release = await current.holdBusy();
         try {
-          if (await answer(incoming, ready.wallet, deadline)) end("all-set");
+          if (await answer(incoming, ready.wallet, deadline, "existing")) end("all-set");
         } finally { release(); }
         return;
       }
@@ -147,26 +153,24 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
       }
       const enroll = createPoseGuardEnrollment(ready.wallet, issuer, controller.signal);
       const rp = { rp_id: incoming.proof.rp_id };
-      const analytics = createPresenceCheckAnalytics(rp);
       // A tab that opens later is refused while a capture, issuance or proof runs here, and
       // while a submitted capture is unresolved: only this tab can recover its credential.
       const run = holdingBusy(enroll, () => current.holdBusy(), async (signal, update) => {
-        analytics.capture("presence_check_succeeded", rp);
+        analytics?.capture("presence_check_succeeded", rp);
         update({ phase: "checking", ...PROVING, progress: 1, cameraReady: false });
         // A replayed action replaces the capture screen, so its outcome is never shown.
-        if (await answer(incoming, ready.wallet, AbortSignal.any([signal, controller.signal]))) {
-          analytics.capture("proof_of_presence_sharing_success", rp);
+        if (await answer(incoming, ready.wallet, AbortSignal.any([signal, controller.signal]), "enrolled")) {
           stop();
           onDispose();
         }
       }, controller.signal);
       setFlow({
-        stage: "capture", analytics, enroll: async (video, signal, update) => {
+        stage: "capture", enroll: async (video, signal, update) => {
           try {
             return await run(video, signal, update);
           } catch (error) {
             if (!signal.aborted && !controller.signal.aborted && error instanceof PoseGuardRejectedError) {
-              analytics.capture("presence_check_failed", { ...rp, reason: error.reason });
+              analytics?.capture("presence_check_failed", { ...rp, reason: error.reason });
             }
             throw error;
           }
@@ -178,7 +182,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
       else if (cause instanceof WalletTakenOverError) end("handed-off");
       else { stop(); setFlow({ stage: "error", detail: walletOpenErrorMessage(cause) }); }
     } finally { setOpening(false); }
-  }, [loading, incoming, failed, expired, unsupported, flow.stage, onUnlock, onDispose, stop, end, answer, decline]);
+  }, [loading, incoming, failed, expired, unsupported, flow.stage, onUnlock, onDispose, stop, end, answer, analytics, decline]);
 
   const cancel = () => { if (incoming) void decline(incoming, "cancelled"); else end("cancelled"); };
   const endAction: EndAction | undefined = returnUrl ? { label: "Return to the app", href: returnUrl } : undefined;
@@ -227,31 +231,39 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
   </div>;
 }
 
-function createPresenceCheckAnalytics(rp: { rp_id: string }) {
+function createRequestAnalytics(incoming: IncomingRequest) {
+  const rp = { rp_id: incoming.proof.rp_id };
   const session: AnalyticsSession = {};
   const reported = new Set<AnalyticsEventName>();
   let allowed = false;
+  let cameraActive = false;
   return {
     enable() {
+      allowed = true;
       document.addEventListener("visibilitychange", reportWhenVisible);
       reportWhenVisible();
+      return () => {
+        allowed = false;
+        document.removeEventListener("visibilitychange", reportWhenVisible);
+      };
     },
-    disable() {
-      allowed = false;
-      document.removeEventListener("visibilitychange", reportWhenVisible);
+    setCameraActive(active: boolean) {
+      cameraActive = active;
+      if (active) reportWhenVisible();
     },
     capture,
   };
 
   function reportWhenVisible() {
-    if (document.hidden) return;
-    document.removeEventListener("visibilitychange", reportWhenVisible);
-    allowed = true;
-    capture("presence_check_initiated", rp);
+    if (document.hidden || Date.now() >= incoming.proof.expires_at * 1000) return;
+    capture("proof_of_presence_request_opened", rp);
+    if (cameraActive) capture("presence_check_initiated", rp);
   }
 
   function capture<Event extends AnalyticsEventName>(event: Event, properties: AnalyticsEventProperties<Event>) {
     if (!allowed || reported.has(event)) return;
+    if ((event === "presence_check_failed" || event === "presence_check_succeeded") &&
+        (!cameraActive || !reported.has("presence_check_initiated"))) return;
     if (event !== "presence_check_failed") reported.add(event);
     void captureAnalyticsEvent(event, properties, session);
   }
