@@ -9,6 +9,17 @@ export function logCaptureFailure(error: unknown) {
 	})
 }
 
+export type GlassesCheckFailure =
+	| 'worker_failed'
+	| 'startup_timeout'
+	| 'model_load_failed'
+	| 'inference_failed'
+	| 'inference_timeout'
+
+export function logGlassesCheckUnavailable(reason: GlassesCheckFailure) {
+	console.warn('glasses_check_unavailable', { reason })
+}
+
 export function logPoseGuardStep<T>(step: string, operation: () => Promise<T>): Promise<T> {
 	return import.meta.env.DEV ? logFlowStep(`poseguard.${step}`, operation) : operation()
 }

@@ -23,3 +23,10 @@ export type PoseWorkerResponse =
   | { type: "ready" }
   | { type: "result"; pose: PoseObservation | null }
   | { type: "error"; message: string };
+
+export type GlassesWorkerRequest = { frame: ImageBitmap };
+
+export type GlassesWorkerResponse =
+  | { type: "ready" }
+  | { type: "result"; probability: number }
+  | { type: "error"; reason: "model_load_failed" | "inference_failed" };

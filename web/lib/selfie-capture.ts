@@ -9,6 +9,7 @@ export type CaptureState = {
   cameraReady: boolean;
   target?: PoseTarget | null;
   poseStep?: { index: number; total: number };
+  continueWithGlasses?: () => void;
 };
 
 export const INITIAL_CAPTURE_STATE: CaptureState = {

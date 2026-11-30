@@ -5,6 +5,7 @@ import { CAPTURE_HOLD_DURATION_MS_V1 } from "../hold-steady-progress";
 import { isFaceTooSmall } from "../rgbnet";
 import { grabFrame, type CaptureState } from "../selfie-capture";
 import type { ImageSize, PoseGate, PoseGuardImages, PoseGuardPrompt, PoseObservation, PoseTarget } from "./types";
+import { openGlassesDetector } from "./glasses";
 import { openPoseDetector } from "./worker";
 
 const CHALLENGE_TIMEOUT_MS = 45_000;
@@ -25,6 +26,7 @@ export interface PoseFrame {
   pose: PoseObservation | null;
   stale?: boolean;
   dimensions: { stream?: ImageSize; png: ImageSize };
+  hasGlasses?(signal: AbortSignal): Promise<boolean | undefined>;
   png(signal: AbortSignal): Promise<Uint8Array>;
   release(): void;
 }
@@ -45,6 +47,7 @@ export async function preparePoseGuardCamera(video: HTMLVideoElement, signal: Ab
   try {
     active.throwIfAborted();
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("Open this page in a browser with camera access over HTTPS or localhost.");
+    const checkGlasses = openGlassesDetector(active);
     const [detector] = await Promise.all([
       logPoseGuardStep("detector_initialize", () => openPoseDetector(active)),
       logPoseGuardStep("camera_open", () => abortable(navigator.mediaDevices.getUserMedia({
@@ -92,6 +95,7 @@ export async function preparePoseGuardCamera(video: HTMLVideoElement, signal: Ab
               stream: streamSize,
               png: [frame.width, frame.height],
             },
+            hasGlasses: observed && checkGlasses ? signal => checkGlasses(frame, observed, signal) : undefined,
             png: signal => encodePng(frame, signal),
             release: clear,
           };
@@ -135,6 +139,12 @@ export async function collectPoseGuardImages(
         targetPitch: issuedTarget?.targetPitch ?? 0, targetYaw: issuedTarget?.targetYaw ?? 0,
         previewPitch: target?.pitch ?? 0,
       });
+      let glassesPrompt = false;
+      let skipGlasses = false;
+      const continueWithGlasses = () => {
+        skipGlasses = true;
+        glassesPrompt = false;
+      };
       let alignedSince: number | undefined;
       let lastTimestamp = -Infinity;
       const loggedGates = import.meta.env.DEV ? new Set<PoseGate>() : undefined;
@@ -163,8 +173,20 @@ export async function collectPoseGuardImages(
             const progress = Math.min(1, heldMs / requiredMs);
             if (progress < 1) {
               // A reached target keeps its instruction; the centre frame asks the user to hold.
-              update({ ...phase, title: target ? title : "Hold steady", phase: "holding", hint: "", progress: (completed + progress) / steps.length });
+              if (!glassesPrompt) {
+                update({ ...phase, title: target ? title : "Hold steady", phase: "holding", hint: "", progress: (completed + progress) / steps.length });
+              }
             } else {
+              const glasses = !target && !skipGlasses && await frame.hasGlasses?.(active);
+              active.throwIfAborted();
+              if (glasses && !skipGlasses) {
+                alignedSince = undefined;
+                if (!glassesPrompt) {
+                  glassesPrompt = true;
+                  update({ ...phase, title: "Take your glasses off", phase: "framing", hint: "", progress: 0, continueWithGlasses });
+                }
+                continue;
+              }
               const bytes = await frame.png(active);
               if (active.aborted) { bytes.fill(0); active.throwIfAborted(); }
               accepted.push(bytes);
@@ -177,7 +199,7 @@ export async function collectPoseGuardImages(
                 ...(import.meta.env.DEV ? { png: frame.dimensions.png.join("×") } : {}),
               });
             }
-          } else {
+          } else if (!glassesPrompt) {
             update({ ...phase, title: gate === "too_small" ? "Move closer" : title, phase: "framing", hint: "", progress: completed / steps.length });
           }
         } finally {
