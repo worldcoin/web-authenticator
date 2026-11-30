@@ -116,6 +116,9 @@ export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onR
           <span data-testid="selfie-guidance">{state.title}</span>
         </div>}
       </div>
+      {state.continueWithGlasses && <div className="flex w-full justify-center">
+        <button className={RETRY} type="button" onClick={state.continueWithGlasses}>Continue anyway</button>
+      </div>}
       {(complete || state.phase === "error" || state.phase === "pending") && <div className="flex w-full justify-center gap-2">
         {complete
           ? <button className={RETRY} type="button" onClick={close}>{backLabel}</button>

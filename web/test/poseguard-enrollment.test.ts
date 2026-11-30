@@ -15,13 +15,14 @@ const prompt: PoseGuardPrompt = {
   captureTimeoutMs: 10_000,
 };
 
-function cameraFrames(pitch = -17) {
+function cameraFrames(pitch = -17, centerTimestamps = [0, 600, 1200]) {
   // Include an out-of-tolerance frame before the final accepted image at each target.
+  const centerEnd = centerTimestamps.at(-1)!;
   const readings = [
-    [0, 0, 0], [600, 0, 0], [1200, 0, 0],
-    [1300, -30, 0], [1400, 30, 0], [1700, 30, 0],
-    [1800, 0, -pitch], [1900, 0, pitch], [2200, 0, pitch],
-    [2300, 30, 0], [2400, -30, 0], [2700, -30, 0],
+    ...centerTimestamps.map(timestamp => [timestamp, 0, 0]),
+    [centerEnd + 100, -30, 0], [centerEnd + 200, 30, 0], [centerEnd + 500, 30, 0],
+    [centerEnd + 600, 0, -pitch], [centerEnd + 700, 0, pitch], [centerEnd + 1000, 0, pitch],
+    [centerEnd + 1100, 30, 0], [centerEnd + 1200, -30, 0], [centerEnd + 1500, -30, 0],
   ];
   const encoded: number[] = [];
   const released: number[] = [];
@@ -72,6 +73,40 @@ test.each([
   expect(camera.encoded).toEqual([2, 5, 8, 11]);
   expect(confirmations).toEqual([1, 2, 3, 4]);
   expect(camera.released).toHaveLength(12);
+});
+
+test.each([
+  { outcome: "clear retry", results: [true, false], continued: false, checkedAt: [1200, 2500], centerFrame: 5 },
+  { outcome: "Continue anyway", results: [true], continued: true, checkedAt: [1200], centerFrame: 5 },
+  { outcome: "unavailable model", results: [undefined], continued: false, checkedAt: [1200], centerFrame: 2 },
+])("pre-checks just the center frame and advances after $outcome", async ({ results, continued, checkedAt, centerFrame }) => {
+  const camera = cameraFrames(-17, results[0] ? [0, 600, 1200, 1300, 1900, 2500] : undefined);
+  const checks: number[] = [];
+  let warnings = 0;
+
+  const images = await collectPoseGuardImages(prompt, new AbortController().signal, async () => {
+    const frame = await camera.readFrame();
+    return {
+      ...frame,
+      async hasGlasses() {
+        checks.push(frame.timestamp);
+        return results[checks.length - 1];
+      },
+    };
+  }, state => {
+    if (state.title !== "Take your glasses off") return;
+    warnings++;
+    expect(state.poseStep?.index).toBe(1);
+    expect(camera.encoded).toEqual([]);
+    expect(state.continueWithGlasses).toBeDefined();
+    if (continued) state.continueWithGlasses!();
+  });
+
+  expect(warnings).toBe(results[0] ? 1 : 0);
+  expect(checks).toEqual([...checkedAt]);
+  expect(images.centralPng[0]).toBe(centerFrame);
+  expect(camera.encoded).toEqual([centerFrame, centerFrame + 3, centerFrame + 6, centerFrame + 9]);
+  expect(camera.released).toHaveLength(centerFrame + 10);
 });
 
 test.each([
