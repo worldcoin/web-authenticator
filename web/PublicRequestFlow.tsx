@@ -9,7 +9,7 @@ import type { RequestWalletSession } from "./lib/wallet-session";
 import { WalletTakenOverError, walletOpenErrorMessage } from "./lib/wallet-errors";
 import type { WalletKit } from "./lib/walletkit";
 import { abortable, onAbort } from "./lib/async";
-import { captureAnalyticsEvent, type AnalyticsSession } from "./lib/analytics";
+import { captureAnalyticsEvent, type AnalyticsSession } from "./lib/analytics-transport";
 import type { AnalyticsEventName, AnalyticsEventProperties } from "./lib/analytics-events";
 import { createPoseGuardEnrollment, holdingBusy, PoseGuardRejectedError, selfieIssuer, type RunPoseGuard } from "./lib/poseguard/enrollment";
 import { ProofReplayedError, proveAndDeliver } from "./lib/prove";
