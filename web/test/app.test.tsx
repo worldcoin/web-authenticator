@@ -241,7 +241,7 @@ test.each(["granted", "denied"] as const)("Presence Check reports a single RP fu
     f.calls.failDelivery = false;
     fireEvent.click(view.getByRole("button", { name: "Try again" }));
     await view.findByTestId("all-set", undefined, { timeout: 3_000 });
-    expect(names()).toEqual(choice === "granted" ? [...throughEnrollment, "proof_of_presence_sharing_success"] : []);
+    expect(names()).toEqual(choice === "granted" ? [...throughEnrollment, "proof_of_presence_shared"] : []);
     if (choice === "granted") {
       const payloads = events();
       const id = payloads[0].distinct_id;
@@ -416,7 +416,7 @@ test.each(["saved", "replayed", "undelivered", "no issuer", "ineligible", "walle
     expect(f.calls.terminated).toBe(1);
     const payloads = events();
     expect(payloads.map(payload => payload.event)).toEqual(outcome === "saved"
-      ? ["proof_of_presence_request_opened", "proof_of_presence_sharing_success"]
+      ? ["proof_of_presence_request_opened", "proof_of_presence_shared"]
       : ["proof_of_presence_request_opened"]);
     if (outcome === "saved") {
       expect(payloads[1].distinct_id).toBe(payloads[0].distinct_id);

@@ -18,7 +18,7 @@ export const AnalyticsEvents = {
   /** The wallet saved the new Proof of Presence credential. */
   presence_check_succeeded: rpEvent,
   /** The Bridge accepted the encrypted proof response. */
-  proof_of_presence_sharing_success: rpEvent.extend({
+  proof_of_presence_shared: rpEvent.extend({
     /** Whether the wallet already held the credential or enrolled it for this request. */
     credential_source: z.enum(["existing", "enrolled"]),
   }),

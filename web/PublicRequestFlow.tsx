@@ -20,7 +20,7 @@ const PresenceCheck = lazy(() => import("./components/PresenceCheck"));
 const PROVING = { title: "Credential received", hint: "Generating proof" };
 const APP_NOT_NOTIFIED = "The requesting app could not be notified. Return there to start again.";
 
-type CredentialSource = AnalyticsEventProperties<"proof_of_presence_sharing_success">["credential_source"];
+type CredentialSource = AnalyticsEventProperties<"proof_of_presence_shared">["credential_source"];
 type Flow =
   | { stage: "intro" | "proving" | "all-set" | "cancelled" | "expired" | "replayed" | "unavailable" | "handed-off" }
   | { stage: "capture"; enroll: RunPoseGuard }
@@ -110,7 +110,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
       end("replayed");
       return false;
     }
-    analytics?.capture("proof_of_presence_sharing_success", { rp_id: request.proof.rp_id, credential_source: credentialSource });
+    analytics?.capture("proof_of_presence_shared", { rp_id: request.proof.rp_id, credential_source: credentialSource });
     return true;
   }, [analytics, end]);
 
