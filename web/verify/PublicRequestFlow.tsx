@@ -11,6 +11,7 @@ import type { WalletKit } from "../lib/walletkit";
 import { abortable, onAbort } from "../lib/async";
 import { captureAnalyticsEvent, type AnalyticsSession } from "../lib/analytics-transport";
 import type { AnalyticsEventName, AnalyticsEventProperties } from "../lib/analytics-events";
+import type { ConsentClient } from "../lib/consent";
 import { createPoseGuardEnrollment, holdingBusy, PoseGuardRejectedError, selfieIssuer, type RunPoseGuard } from "../lib/poseguard/enrollment";
 import { ProofReplayedError, proveAndDeliver } from "../lib/prove";
 import { actions, body, captureFrame, centeredLayout, consentFrame, requestFrame, screenContent, secondaryAction } from "../components/styles";
@@ -49,9 +50,14 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
   const declining = useRef<AbortController | null>(null);
   const session = useRef<RequestWalletSession | null>(null);
   const unsupported = incoming ? publicRequestUnsupportedReason(incoming) : undefined;
-  const analyticsConsent = use(AnalyticsConsentContext);
+  const preference = use(AnalyticsConsentContext);
+  const analyticsConsent = preference?.enabled ?? false;
+  const consentClient = preference?.client;
   const setCaptureActive = use(CaptureScreenContext);
-  const analytics = useMemo(() => incoming && createRequestAnalytics(incoming), [incoming]);
+  const analytics = useMemo(
+    () => incoming && consentClient ? createRequestAnalytics(incoming, consentClient) : null,
+    [incoming, consentClient],
+  );
 
   useEffect(() => {
     if (!analytics || !analyticsConsent || loading || failed || expired || unsupported) return;
@@ -231,7 +237,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
   </div>;
 }
 
-function createRequestAnalytics(incoming: IncomingRequest) {
+function createRequestAnalytics(incoming: IncomingRequest, consentClient: ConsentClient) {
   const rp = { rp_id: incoming.proof.rp_id };
   const session: AnalyticsSession = {};
   const reported = new Set<AnalyticsEventName>();
@@ -265,6 +271,6 @@ function createRequestAnalytics(incoming: IncomingRequest) {
     if ((event === "presence_check_failed" || event === "presence_check_succeeded") &&
         (!cameraActive || !reported.has("presence_check_initiated"))) return;
     if (event !== "presence_check_failed") reported.add(event);
-    void captureAnalyticsEvent(event, properties, session);
+    void captureAnalyticsEvent(event, properties, session, consentClient);
   }
 }

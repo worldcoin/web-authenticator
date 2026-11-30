@@ -6,7 +6,10 @@ import type { ConsentChoice, ConsentClient, ConsentState } from "./lib/consent";
 
 /** Hides shared chrome while the full-screen camera is open. */
 export const CaptureScreenContext = createContext<(active: boolean) => void>(() => {});
-export const AnalyticsConsentContext = createContext(false);
+export const AnalyticsConsentContext = createContext<{
+  enabled: boolean;
+  client: ConsentClient;
+} | null>(null);
 
 /** Chrome and cookie consent around every route. */
 export function AppShell({ consent }: { consent: ConsentClient }) {
@@ -20,9 +23,18 @@ export function AppShell({ consent }: { consent: ConsentClient }) {
 
   useEffect(() => {
     let active = true;
-    // Unreadable storage shows the choice again rather than assuming one.
-    consent.read().then(state => { if (active) setConsentState(state); }, () => { if (active) setConsentState("unset"); });
-    return () => { active = false; };
+
+    async function refreshConsent() {
+      const choice = await consent.read().catch(() => "unset" as const);
+      if (active) setConsentState(choice);
+    }
+
+    window.addEventListener("storage", refreshConsent);
+    void refreshConsent();
+    return () => {
+      active = false;
+      window.removeEventListener("storage", refreshConsent);
+    };
   }, [consent]);
 
   const chooseConsent = async (choice: ConsentChoice) => {
@@ -51,7 +63,7 @@ export function AppShell({ consent }: { consent: ConsentClient }) {
     {consentState !== null && consentScreen && <ConsentScreen busy={consentBusy} error={consentError} onChoose={choice => void chooseConsent(choice)} />}
     <div className="contents" hidden={consentState === null || consentScreen}>
       <CaptureScreenContext value={setCaptureActive}>
-        <AnalyticsConsentContext value={consentState === "granted" && !consentScreen}>
+        <AnalyticsConsentContext value={{ enabled: consentState === "granted" && !consentScreen, client: consent }}>
           <Outlet />
         </AnalyticsConsentContext>
       </CaptureScreenContext>

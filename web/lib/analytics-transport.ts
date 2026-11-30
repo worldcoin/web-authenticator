@@ -1,5 +1,6 @@
 import { ENVIRONMENTS } from "../../config/environment";
 import { AnalyticsEvents, type AnalyticsEventName, type AnalyticsEventProperties } from "./analytics-events";
+import type { ConsentClient } from "./consent";
 import { currentProtocolEnvironment } from "./environment";
 import { logAnalyticsFailure } from "./flow-logging";
 
@@ -11,6 +12,7 @@ export async function captureAnalyticsEvent<Event extends AnalyticsEventName>(
   event: Event,
   properties: AnalyticsEventProperties<Event>,
   session: AnalyticsSession,
+  consentClient: ConsentClient,
 ): Promise<void> {
   const token = import.meta.env.VITE_POSTHOG_PROJECT_TOKEN?.trim();
   if (!token) return;
@@ -41,6 +43,9 @@ export async function captureAnalyticsEvent<Event extends AnalyticsEventName>(
         $process_person_profile: false,
       },
     };
+    const choice = await consentClient.read().catch(() => "unset" as const);
+    if (choice !== "granted") return;
+
     const response = await fetch(ENVIRONMENTS[environment].posthogBatchUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },

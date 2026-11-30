@@ -8,7 +8,7 @@ import type { IncomingRequest } from "../lib/incoming-request";
 import type { WalletKit, CredentialMetadata } from "../lib/walletkit";
 import { RequestExpiredError } from "../lib/proof-request";
 import { WalletBusyElsewhereError, WalletOpenError } from "../lib/wallet-errors";
-import type { ConsentClient } from "../lib/consent";
+import type { ConsentClient, ConsentState } from "../lib/consent";
 import type { RequestWalletSession } from "../lib/wallet-session";
 import * as poseGuard from "../lib/poseguard/enrollment";
 
@@ -136,7 +136,7 @@ test.each([
 ] as const)("a request waits for %s, then reports visible request and camera entry (starts hidden: %s)", async (choice, startsHidden) => {
   const f = await fixture(11);
   f.incoming.proof.rp_id = "RP_Ab";
-  const consent: ConsentClient = { read: async () => "unset", save: async choice => choice };
+  const consent = testConsent("unset");
   const { post, events, restore } = mockAnalyticsPost(503);
   const warn = spyOn(console, "warn").mockImplementation(() => {});
   const runCapture = mock(async () => { throw new DOMException("Access denied.", "NotAllowedError"); });
@@ -202,6 +202,38 @@ test.each([
     else Reflect.deleteProperty(document, "hidden");
     enrollment.mockRestore();
     warn.mockRestore();
+    restore();
+  }
+});
+
+test("an open request refreshes consent across tabs and checks it again before sending analytics", async () => {
+  const f = await fixture(11, true);
+  const consent = testConsent("unset");
+  const { events, restore } = mockAnalyticsPost(200);
+  let finishDelivery!: () => void;
+  const deliver = mock(() => new Promise<void>(resolve => { finishDelivery = resolve; }));
+  f.incoming.deliver = deliver;
+
+  try {
+    const view = render(<AuthenticatorAppV1 services={f.services} consent={consent} />);
+    expect(await view.findByRole("heading", { name: "Help improve World ID" })).toBeTruthy();
+    expect(events()).toEqual([]);
+
+    await act(async () => {
+      await consent.save("granted");
+      fireEvent(window, new Event("storage"));
+    });
+    const continueButton = await view.findByRole("button", { name: "Continue" });
+    await waitFor(() => expect(events().map(payload => payload.event)).toEqual(["proof_of_presence_request_opened"]));
+    fireEvent.click(continueButton);
+    await waitFor(() => expect(deliver).toHaveBeenCalledTimes(1));
+
+    // The saved choice has changed and this tab is still waiting for the storage event.
+    await consent.save("denied");
+    await act(async () => finishDelivery());
+    expect(await view.findByTestId("all-set", undefined, { timeout: 3_000 })).toBeTruthy();
+    expect(events().map(payload => payload.event)).toEqual(["proof_of_presence_request_opened"]);
+  } finally {
     restore();
   }
 });
@@ -775,6 +807,17 @@ test("restoring a cached page reloads after its wallet session is terminated", a
     expect(reload).toHaveBeenCalledTimes(1);
   } finally { reload.mockRestore(); localStorage.clear(); }
 });
+
+function testConsent(initialChoice: ConsentState): ConsentClient {
+  let choice = initialChoice;
+  return {
+    read: async () => choice,
+    save: async nextChoice => {
+      choice = nextChoice;
+      return choice;
+    },
+  };
+}
 
 function mockAnalyticsPost(status: number) {
   const previousToken = process.env.VITE_POSTHOG_PROJECT_TOKEN;
