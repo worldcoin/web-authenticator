@@ -1,4 +1,5 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, use, useCallback, useEffect, useRef, useState } from "react";
+import { AnalyticsConsentContext } from "./AppShell";
 import { RequestIntro } from "./components/RequestIntro";
 import { RequestCompletion } from "./components/RequestCompletion";
 import { ProcessingStatus, type EndAction } from "./components/ProcessingGlyph";
@@ -8,6 +9,7 @@ import type { RequestWalletSession } from "./lib/wallet-session";
 import { WalletTakenOverError, walletOpenErrorMessage } from "./lib/wallet-errors";
 import type { WalletKit } from "./lib/walletkit";
 import { abortable, onAbort } from "./lib/async";
+import { captureAnalyticsEvent } from "./lib/analytics";
 import { createPoseGuardEnrollment, holdingBusy, selfieIssuer, type RunPoseGuard } from "./lib/poseguard/enrollment";
 import { ProofReplayedError, proveAndDeliver } from "./lib/prove";
 import { actions, body, captureFrame, centeredLayout, consentFrame, requestFrame, screenContent, secondaryAction } from "./components/styles";
@@ -45,6 +47,14 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
   const declining = useRef<AbortController | null>(null);
   const session = useRef<RequestWalletSession | null>(null);
   const unsupported = incoming ? publicRequestUnsupportedReason(incoming) : undefined;
+  const analyticsAllowed = use(AnalyticsConsentContext);
+  const reportedCameraEntries = useRef(new WeakSet<IncomingRequest>());
+
+  const onCaptureScreenShown = useCallback(() => {
+    if (!analyticsAllowed || !incoming || reportedCameraEntries.current.has(incoming)) return;
+    reportedCameraEntries.current.add(incoming);
+    void captureAnalyticsEvent("selfie_check_initiated", { rp_id: incoming.proof.rp_id });
+  }, [analyticsAllowed, incoming]);
 
   const stop = useCallback(() => {
     operation.current?.abort(new DOMException("The request flow stopped.", "AbortError")); operation.current = null;
@@ -173,7 +183,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
 
   if (flow.stage === "capture") return <div className={captureFrame} data-testid="request-frame">
     <Suspense fallback={<p role="status">Opening Selfie Check…</p>}>
-      <SelfieCheck onClose={cancel} backLabel="Cancel check" enroll={flow.enroll} endAction={endAction} />
+      <SelfieCheck onClose={cancel} backLabel="Cancel check" enroll={flow.enroll} endAction={endAction} onScreenShown={onCaptureScreenShown} />
     </Suspense>
   </div>;
 

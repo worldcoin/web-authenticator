@@ -1,0 +1,51 @@
+import { ENVIRONMENTS } from "../../config/environment";
+import { AnalyticsEvents, type AnalyticsEventName, type AnalyticsEventProperties } from "./analytics-events";
+import { currentProtocolEnvironment } from "./environment";
+import { logAnalyticsFailure } from "./flow-logging";
+
+/** Delivers a consented event through the app backend's fuzzy capture proxy. */
+export async function captureAnalyticsEvent<Event extends AnalyticsEventName>(
+  event: Event,
+  properties: AnalyticsEventProperties<Event>,
+): Promise<void> {
+  const token = import.meta.env.VITE_POSTHOG_PROJECT_TOKEN?.trim();
+  if (!token) return;
+  const parsed = AnalyticsEvents[event].safeParse(properties);
+  if (!parsed.success) {
+    logAnalyticsFailure(event, "invalid_properties");
+    return;
+  }
+
+  try {
+    const environment = currentProtocolEnvironment();
+    // The proxy requires a session ID to schedule delivery. This ID is unique to the event.
+    const id = crypto.randomUUID();
+    const response = await fetch(ENVIRONMENTS[environment].posthogCaptureUrl, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        api_key: token,
+        event,
+        distinct_id: id,
+        timestamp: new Date().toISOString(),
+        properties: {
+          ...parsed.data,
+          source: "web_authenticator",
+          environment,
+          $session_id: id,
+          drop_session_and_geo: true,
+          // TODO: Have app-backend-rest preserve this flag when forwarding this event.
+          $process_person_profile: false,
+        },
+      }),
+      credentials: "omit",
+      referrerPolicy: "no-referrer",
+      redirect: "error",
+      keepalive: true,
+      signal: AbortSignal.timeout(5_000),
+    });
+    if (!response.ok) logAnalyticsFailure(event, "http_error", response.status);
+  } catch (cause) {
+    logAnalyticsFailure(event, cause instanceof DOMException && cause.name === "TimeoutError" ? "timeout" : "request_failed");
+  }
+}

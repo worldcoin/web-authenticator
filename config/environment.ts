@@ -15,6 +15,8 @@ export interface EnvironmentConfig {
   readonly rpRegistry: `0x${string}`;
   /** Signup-service origin for capture submission and credential polling. */
   readonly signupServiceOrigin: string;
+  /** App backend's PostHog fuzzy capture endpoint. */
+  readonly posthogCaptureUrl: string;
   /** Origins the page may connect to besides 'self'; becomes CSP `connect-src`. */
   readonly connectSrc: readonly string[];
   /** Attested selfie-enrollment TEE policy, or null while extraction is off for this environment. */
@@ -47,6 +49,7 @@ export const ENVIRONMENTS: Readonly<Record<ProtocolEnvironment, EnvironmentConfi
     // Source: world-id-deploy/developer-portal/stacks/web/parameters.ts.
     rpRegistry: "0x37d2462fE7B4a07987263AAd062C6593C4f567b9",
     signupServiceOrigin: "https://app.stage.face.worldcoin.org",
+    posthogCaptureUrl: "https://app-backend.worldcoin.dev/public/v1/posthog/fuzzy-capture/capture",
     connectSrc: Object.freeze([
       "https://gateway.id-infra.worldcoin.dev",
       "https://indexer.us.id-infra.worldcoin.dev",
@@ -65,6 +68,7 @@ export const ENVIRONMENTS: Readonly<Record<ProtocolEnvironment, EnvironmentConfi
     appOrigin: "https://web.world.org",
     rpRegistry: "0xD9A213A92Bca460D56cDbBF4d775b48fB5925BbC",
     signupServiceOrigin: "https://app.face.worldcoin.org",
+    posthogCaptureUrl: "https://app-backend.toolsforhumanity.com/public/v1/posthog/fuzzy-capture/capture",
     connectSrc: Object.freeze([
       "https://gateway.id-infra.world.org",
       "https://indexer.us.id-infra.world.org",
@@ -85,7 +89,7 @@ export function connectSources(environment: ProtocolEnvironment): readonly strin
   const config = ENVIRONMENTS[environment];
   const endpoint = config.selfieEnrollment ? new URL(config.selfieEnrollment.endpoint) : undefined;
   const tee = endpoint ? [`${endpoint.protocol}//${endpoint.host}`] : [];
-  return [...SHARED_CONNECT_SRC, ...config.connectSrc, config.signupServiceOrigin, ...tee];
+  return [...SHARED_CONNECT_SRC, ...config.connectSrc, config.signupServiceOrigin, config.posthogCaptureUrl, ...tee];
 }
 
 export function parseAppEnvironment(value: unknown): ProtocolEnvironment {

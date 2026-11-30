@@ -14,7 +14,7 @@ const CAMERA_WIDTH = "w-[min(345px,max(60px,calc((100svh_-_292px)*0.7163)))]";
 const RETRY = "min-h-12 max-w-45 flex-1 rounded-2xl bg-background-secondary p-3 text-[15px] text-foreground hover:bg-[#ededed]";
 
 /** The camera screen: captures with PoseGuard and enrolls through `enroll`, ending on "You're all set". */
-export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onReturn }: {
+export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onReturn, onScreenShown }: {
   onClose: () => void;
   backLabel: string;
   enroll: RunPoseGuard;
@@ -22,6 +22,7 @@ export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onR
   endAction?: EndAction;
   /** Returns to an authenticator that is already open; without it the end screen links to `/authenticator`. */
   onReturn?: () => void;
+  onScreenShown?: () => void;
 }) {
   const setCaptureActive = use(CaptureScreenContext);
   useEffect(() => { setCaptureActive(true); return () => setCaptureActive(false); }, [setCaptureActive]);
@@ -58,6 +59,8 @@ export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onR
       window.removeEventListener("pagehide", pause);
     };
   }, []);
+
+  useEffect(() => { if (visible && !document.hidden) onScreenShown?.(); }, [visible, onScreenShown]);
 
   useEffect(() => {
     if (!visible || !video.current) return;

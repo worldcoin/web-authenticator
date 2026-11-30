@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, spyOn, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { AuthenticatorAppV1 } from "../App";
@@ -129,19 +129,62 @@ test("a first visit sees the consent screen before the home page, and the choice
   expect(saved).toEqual(["granted", "denied"]);
 });
 
-test("a request link waits behind consent, then shows the request before unlocking", async () => {
+test.each(["Accept", "Decline"] as const)("a request waits for %s, then reports camera entry only with consent", async choice => {
   const f = await fixture(11);
   const consent: ConsentClient = { read: async () => "unset", save: async choice => choice };
-  const view = render(<AuthenticatorAppV1 services={f.services} consent={consent} />);
-  expect(await view.findByRole("heading", { name: "Help improve World ID" })).toBeTruthy();
-  expect(view.queryByRole("button", { name: "Continue" })).toBeNull();
-  fireEvent.click(view.getByRole("button", { name: "Decline" }));
-  // The cookie choice only dismisses the cookie screen; the user still sees who is asking.
-  expect(await view.findByRole("heading", { name: /^Request from / })).toBeTruthy();
-  expect(f.calls.unlocked).toBe(0);
-  fireEvent.click(await view.findByRole("button", { name: "Continue" }));
-  expect(await view.findByRole("region", { name: "Selfie capture" })).toBeTruthy();
-  expect(f.calls.unlocked).toBe(1);
+  const previousToken = process.env.VITE_POSTHOG_PROJECT_TOKEN;
+  process.env.VITE_POSTHOG_PROJECT_TOKEN = "phc_test";
+  const post = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 503 }));
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  const runCapture = mock(async () => { throw new DOMException("Access denied.", "NotAllowedError"); });
+  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(runCapture));
+  try {
+    const view = render(<AuthenticatorAppV1 services={f.services} consent={consent} />);
+    expect(await view.findByRole("heading", { name: "Help improve World ID" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Continue" })).toBeNull();
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.click(view.getByRole("button", { name: choice }));
+    expect(await view.findByRole("heading", { name: /^Request from / })).toBeTruthy();
+    expect(f.calls.unlocked).toBe(0);
+    expect(post).not.toHaveBeenCalled();
+    fireEvent.click(await view.findByRole("button", { name: "Continue" }));
+    expect(await view.findByRole("region", { name: "Selfie capture" })).toBeTruthy();
+    const retry = await view.findByRole("button", { name: "Try again" });
+    expect(f.calls.unlocked).toBe(1);
+
+    if (choice === "Accept") {
+      expect(post).toHaveBeenCalledTimes(1);
+      const [url, options] = post.mock.calls[0]!;
+      expect(url).toBe(ENVIRONMENTS.staging.posthogCaptureUrl);
+      expect(options).toMatchObject({ method: "POST", credentials: "omit", referrerPolicy: "no-referrer" });
+      const payload = JSON.parse(String(options?.body));
+      expect(payload).toEqual({
+        api_key: "phc_test",
+        event: "selfie_check_initiated",
+        distinct_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+        timestamp: expect.any(String),
+        properties: {
+          rp_id: f.incoming.proof.rp_id,
+          source: "web_authenticator",
+          environment: "staging",
+          $session_id: payload.distinct_id,
+          drop_session_and_geo: true,
+          $process_person_profile: false,
+        },
+      });
+      expect(warn).toHaveBeenCalledWith("analytics_capture_failed", { event: "selfie_check_initiated", reason: "http_error", status: 503 });
+    }
+
+    fireEvent.click(retry);
+    await waitFor(() => expect(runCapture).toHaveBeenCalledTimes(2));
+    expect(post).toHaveBeenCalledTimes(choice === "Accept" ? 1 : 0);
+  } finally {
+    enrollment.mockRestore();
+    warn.mockRestore();
+    post.mockRestore();
+    if (previousToken === undefined) delete process.env.VITE_POSTHOG_PROJECT_TOKEN;
+    else process.env.VITE_POSTHOG_PROJECT_TOKEN = previousToken;
+  }
 });
 
 test("a failed consent save keeps the consent screen with an error", async () => {
