@@ -315,6 +315,13 @@ test("unreadable consent storage asks again rather than assuming a choice", asyn
 test("a request the wallet cannot answer enrolls a Proof of Presence, then proves and delivers", async () => {
   const f = await fixture(11);
   f.incoming.returnUrl = "https://rp.example/done";
+  let finishDelivery!: () => void;
+  const delivery = new Promise<void>(resolve => { finishDelivery = resolve; });
+  const deliver = f.incoming.deliver;
+  f.incoming.deliver = async (...args) => {
+    await deliver(...args);
+    await delivery;
+  };
   const issuer = poseGuard.selfieIssuer("staging")!;
   let update!: Parameters<poseGuard.RunPoseGuard>[2];
   let finish!: (result: poseGuard.PoseGuardOutcome) => void;
@@ -356,11 +363,11 @@ test("a request the wallet cannot answer enrolls a Proof of Presence, then prove
     expect(ring.querySelectorAll("circle").length).toBeLessThan(64);
     // The pill's arrow points the same way as the bumper.
     expect(view.getByTestId("selfie-guidance-pill").textContent).toBe("Turn left");
-    expect(view.getByTestId("selfie-guidance-pill").querySelector("svg")!.style.transform).toBe("rotate(270deg)");
+    expect(view.getByTestId("guidance-arrow").style.transform).toBe("rotate(270deg)");
     // A left turn puts the bumper and chevron at 270° on the ring; the bumper goes solid while the user holds.
     const indicator = view.getByTestId("pose-target-indicator");
     expect(indicator.dataset).toMatchObject({ angle: "270", aligned: "false" });
-    expect(indicator.querySelector("path")!.getAttribute("stroke")).toBe("#c8e4fe");
+    expect(indicator.querySelector("path")!.getAttribute("stroke")).toContain("var(--color-accent-blue) 22%");
     expect(indicator.querySelectorAll("path")[1]!.getAttribute("transform")).toMatch(/rotate\(270\.0\)$/);
     act(() => update({ phase: "holding", title: "Turn left", hint: "", progress: 0.3, cameraReady: true,
       target: { pitch: 0, yaw: 30 }, poseStep: { index: 2, total: 4 } }));
@@ -368,18 +375,22 @@ test("a request the wallet cannot answer enrolls a Proof of Presence, then prove
     expect(view.getByTestId("pose-target-indicator").querySelector("path")!.getAttribute("stroke")).toBe("currentColor");
     expect(view.queryByRole("heading", { name: "PoseGuard captures accepted" })).toBeNull();
 
-    // Processing shows its message alone: no oval, ring or camera preview.
+    // Processing replaces the live preview and starts the presence badge.
     act(() => update({ phase: "checking", title: "Processing liveness", hint: "This might take a few seconds", progress: 1, cameraReady: false }));
     expect(view.getByRole("heading", { name: "Processing liveness" })).toBeTruthy();
     expect(view.getByText("This might take a few seconds")).toBeTruthy();
-    expect(view.getByTestId("processing-glyph")).toBeTruthy();
+    const badge = view.getByTestId("presence-badge");
+    expect(badge.dataset.result).toBe("pending");
     expect(view.queryByTestId("selfie-guidance-pill")).toBeNull();
     expect(view.getByTestId("selfie-camera-stage").classList.contains("hidden")).toBe(true);
 
     f.issue();
     finish("completed");
-    // The proof is created and sent while the same spinner runs.
+    // One badge spans enrollment and proof delivery, and success waits for delivery.
     expect(await view.findByRole("heading", { name: "Credential received" })).toBeTruthy();
+    expect(view.getByTestId("presence-badge")).toBe(badge);
+    expect(view.queryByTestId("all-set")).toBeNull();
+    finishDelivery();
     const allSet = await view.findByTestId("all-set", undefined, { timeout: 3_000 });
     expect(view.getByRole("heading", { name: "You’re all set" })).toBeTruthy();
     expect([...allSet.querySelectorAll("a")].map(link => link.getAttribute("href"))).toContain("https://rp.example/done");
@@ -388,6 +399,7 @@ test("a request the wallet cannot answer enrolls a Proof of Presence, then prove
     expect(f.calls.deliver).toEqual([JSON.stringify({ id: "test-request", responses: [{}] })]);
     expect(f.calls.terminated).toBe(1);
   } finally {
+    finishDelivery();
     enrollment.mockRestore();
   }
 });
@@ -628,7 +640,7 @@ test("standalone creation opens a passkey wallet, enrolls a Proof of Presence an
     // The end screen returns in place: the wallet stays open and lists the new credential.
     fireEvent.click(view.getByRole("button", { name: "Return to authenticator" }));
     expect(await view.findByText("1 credential in your authenticator.")).toBeTruthy();
-    expect(view.getByRole("listitem").textContent).toBe("◎Proof of PresenceActive");
+    expect(view.getByRole("listitem").textContent).toBe("Proof of PresenceActive");
     expect(view.queryByRole("button", { name: "Set up Proof of Presence" })).toBeNull();
     expect(view.queryByRole("region", { name: "Presence Check capture" })).toBeNull();
     expect(f.calls.terminated).toBe(0);

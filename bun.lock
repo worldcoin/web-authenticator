@@ -36,6 +36,7 @@
       "name": "@web-authenticator/web",
       "dependencies": {
         "@tanstack/react-router": "1.170.46",
+        "@worldcoin/nucleus": "0.2.15",
         "@worldcoin/walletkit-web": "0.32.0",
         "onnxruntime-web": "1.30.0",
         "react": "19.2.8",
@@ -421,6 +422,8 @@
     "@world-id/web-authenticator-browser-admission": ["@world-id/web-authenticator-browser-admission@workspace:packages/browser-admission"],
 
     "@world-id/web-authenticator-contracts": ["@world-id/web-authenticator-contracts@workspace:packages/contracts"],
+
+    "@worldcoin/nucleus": ["@worldcoin/nucleus@0.2.15", "", {}, "sha512-qOWZ40V6ZlLBunQaIC0Y2N1jSzFQHu7Eetx66LqUJtkhludysm8wXVmbFdGjVhimmYJJI1uDCS2moq8qU7ogxQ=="],
 
     "@worldcoin/walletkit-web": ["@worldcoin/walletkit-web@0.32.0", "", {}, "sha512-VlVWT7BrhGyTs/qcNA8K1TaPFa5y8cIgkW5IGCrpTjHPk3nzSqbvgjR0hI+faWPNMr/J/AXHN/7+BXF3pQX68g=="],
 

@@ -21,8 +21,9 @@ if (!("bun" in process.versions)) {
     for (const viewport of [{ width: 320, height: 568 }, { width: 393, height: 852 }, { width: 768, height: 1024 }, { width: 1280, height: 900 }]) {
       await page.setViewportSize(viewport);
       expect(await page.evaluate(() => document.documentElement.scrollWidth <= document.documentElement.clientWidth)).toBe(true);
-      expect(Math.round((await page.getByRole("main").boundingBox())!.width)).toBe(viewport.width);
-      await expect(page.locator("body")).toHaveCSS("background-color", "rgb(249, 249, 248)");
+      expect(Math.round((await page.getByRole("main").boundingBox())!.width)).toBe(viewport.width < 600 ? viewport.width : 480);
+      await expect(page.getByRole("main")).toHaveCSS("border-radius", viewport.width < 600 ? "0px" : "28px");
+      await expect(page.locator("body")).toHaveCSS("background-color", "rgb(255, 255, 255)");
       await expect(page.getByRole("main")).toHaveCSS("box-shadow", "none");
       await page.screenshot({ path: `test-results/screenshots/${info.project.name}-home-${viewport.width}.png`, fullPage: true });
     }
@@ -94,7 +95,7 @@ if (!("bun" in process.versions)) {
     await page.goto("/");
     const signIn = page.getByRole("button", { name: "Sign in with passkey" });
     await expect(signIn).toBeEnabled();
-    await expect(signIn).toHaveCSS("background-color", "rgb(10, 92, 254)");
+    await expect(signIn).toHaveCSS("background-color", "rgb(31, 31, 31)");
     await page.getByRole("button", { name: "Create a new World ID" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-passkey-requested", "true");
     await expect(page.getByRole("status")).toContainText("Create your passkey to continue.");
