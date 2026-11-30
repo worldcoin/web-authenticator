@@ -1,21 +1,21 @@
 import { lazy, Suspense, use, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AnalyticsConsentContext, CaptureScreenContext } from "./AppShell";
-import { RequestIntro } from "./components/RequestIntro";
-import { RequestCompletion } from "./components/RequestCompletion";
-import { ProcessingStatus, type EndAction } from "./components/ProcessingGlyph";
-import { checkRequestCredentials, publicRequestUnsupportedReason, type IncomingRequest } from "./lib/incoming-request";
-import { checkExpiry, RequestExpiredError } from "./lib/proof-request";
-import type { RequestWalletSession } from "./lib/wallet-session";
-import { WalletTakenOverError, walletOpenErrorMessage } from "./lib/wallet-errors";
-import type { WalletKit } from "./lib/walletkit";
-import { abortable, onAbort } from "./lib/async";
-import { captureAnalyticsEvent, type AnalyticsSession } from "./lib/analytics-transport";
-import type { AnalyticsEventName, AnalyticsEventProperties } from "./lib/analytics-events";
-import { createPoseGuardEnrollment, holdingBusy, PoseGuardRejectedError, selfieIssuer, type RunPoseGuard } from "./lib/poseguard/enrollment";
-import { ProofReplayedError, proveAndDeliver } from "./lib/prove";
-import { actions, body, captureFrame, centeredLayout, consentFrame, requestFrame, screenContent, secondaryAction } from "./components/styles";
+import { AnalyticsConsentContext, CaptureScreenContext } from "../AppShell";
+import { RequestIntro } from "./RequestIntro";
+import { RequestCompletion } from "./RequestCompletion";
+import { ProcessingStatus, type EndAction } from "../components/ProcessingGlyph";
+import { checkRequestCredentials, publicRequestUnsupportedReason, type IncomingRequest } from "../lib/incoming-request";
+import { checkExpiry, RequestExpiredError } from "../lib/proof-request";
+import type { RequestWalletSession } from "../lib/wallet-session";
+import { WalletTakenOverError, walletOpenErrorMessage } from "../lib/wallet-errors";
+import type { WalletKit } from "../lib/walletkit";
+import { abortable, onAbort } from "../lib/async";
+import { captureAnalyticsEvent, type AnalyticsSession } from "../lib/analytics-transport";
+import type { AnalyticsEventName, AnalyticsEventProperties } from "../lib/analytics-events";
+import { createPoseGuardEnrollment, holdingBusy, PoseGuardRejectedError, selfieIssuer, type RunPoseGuard } from "../lib/poseguard/enrollment";
+import { ProofReplayedError, proveAndDeliver } from "../lib/prove";
+import { actions, body, captureFrame, centeredLayout, consentFrame, requestFrame, screenContent, secondaryAction } from "../components/styles";
 
-const PresenceCheck = lazy(() => import("./components/PresenceCheck"));
+const PresenceCheck = lazy(() => import("../components/PresenceCheck"));
 // Shown once a credential is in the wallet, while the proof is created and sent.
 const PROVING = { title: "Credential received", hint: "Generating proof" };
 const APP_NOT_NOTIFIED = "The requesting app could not be notified. Return there to start again.";

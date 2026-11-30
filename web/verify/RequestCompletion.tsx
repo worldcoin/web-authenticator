@@ -1,4 +1,4 @@
-import { actions, centeredLayout, completionTitle, copy, detailCopy, messageBlock, primaryAction, returnLink, screenContent, secondaryAction } from "./styles";
+import { actions, centeredLayout, completionTitle, copy, detailCopy, messageBlock, primaryAction, returnLink, screenContent, secondaryAction } from "../components/styles";
 
 const MESSAGES = {
   cancelled: ["Check cancelled", "You can close this tab and return to the app."],

@@ -1,4 +1,4 @@
-import { actions, body, centeredLayout, messageBlock, primaryAction, returnLink, screenContent, secondaryAction, screenTitle } from "./styles";
+import { actions, body, centeredLayout, messageBlock, primaryAction, returnLink, screenContent, secondaryAction, screenTitle } from "../components/styles";
 
 export type RequestIntroState = "verifying" | "ready" | "expired" | "invalid" | "unsupported";
 

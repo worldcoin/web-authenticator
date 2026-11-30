@@ -15,6 +15,7 @@
     "main.tsx",
     "vite-env.d.ts",
     "components/**/*",
-    "lib/**/*"
+    "lib/**/*",
+    "verify/**/*"
   ]
 }
