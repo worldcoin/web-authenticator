@@ -1,8 +1,10 @@
 import { z } from "zod";
 
 const rpEvent = z.strictObject({
-  /** The relying party ID from the validated request. */
-  rp_id: z.string().regex(/^rp_[0-9a-f]{1,16}$/i),
+  /** The validated relying party ID in the portal's 16-digit hex format. */
+  rp_id: z.string()
+    .regex(/^rp_[0-9a-f]{1,16}$/i)
+    .transform(id => `rp_${id.slice(3).toLowerCase().padStart(16, "0")}`),
 });
 
 export const AnalyticsEvents = {

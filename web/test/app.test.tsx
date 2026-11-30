@@ -135,6 +135,7 @@ test.each([
   ["Decline", false],
 ] as const)("a request waits for %s, then reports visible request and camera entry (starts hidden: %s)", async (choice, startsHidden) => {
   const f = await fixture(11);
+  f.incoming.proof.rp_id = "RP_Ab";
   const consent: ConsentClient = { read: async () => "unset", save: async choice => choice };
   const { post, events, restore } = mockAnalyticsPost(503);
   const warn = spyOn(console, "warn").mockImplementation(() => {});
@@ -179,7 +180,7 @@ test.each([
           distinct_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
           timestamp: expect.any(String),
           properties: {
-            rp_id: f.incoming.proof.rp_id,
+            rp_id: "rp_00000000000000ab",
             source: "web_authenticator",
             environment: "staging",
             partner_analytics: true,
@@ -249,7 +250,7 @@ test.each(["granted", "denied"] as const)("Presence Check reports a single RP fu
       expect(new Set(payloads.map(payload => payload.uuid)).size).toBe(payloads.length);
       for (const payload of payloads) {
         expect(payload.distinct_id).toBe(id);
-        expect(payload.properties).toMatchObject({ rp_id: f.incoming.proof.rp_id, partner_session_id: id, $session_id: id });
+        expect(payload.properties).toMatchObject({ rp_id: "rp_0000000000000001", partner_session_id: id, $session_id: id });
       }
       expect(payloads[2].properties).toMatchObject({ reason: "quality_rejected" });
       expect(payloads[2].properties).not.toHaveProperty("stage");
@@ -420,7 +421,7 @@ test.each(["saved", "replayed", "undelivered", "no issuer", "ineligible", "walle
       : ["proof_of_presence_request_opened"]);
     if (outcome === "saved") {
       expect(payloads[1].distinct_id).toBe(payloads[0].distinct_id);
-      expect(payloads[1].properties).toMatchObject({ rp_id: f.incoming.proof.rp_id, credential_source: "existing" });
+      expect(payloads[1].properties).toMatchObject({ rp_id: "rp_0000000000000001", credential_source: "existing" });
     }
   } finally {
     issuer.mockRestore();
