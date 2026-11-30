@@ -4,10 +4,6 @@ export type ProtocolEnvironment = "staging" | "production";
 export interface SelfieEnrollmentPolicy {
   /** `wss://` endpoint of the attested enrollment service. */
   readonly endpoint: string;
-  /** Same-origin ownership proof provider for verified submission. */
-  readonly authorizationPath?: `/${string}`;
-  /** Browser-accessible PVS enrollment challenge endpoint for verified enrollment. */
-  readonly ownershipChallengeUrl?: string;
   /** Accepted Nitro measurements; more than one entry only while a release rolls out. */
   readonly releases: readonly Readonly<{ pcr0: string; pcr1: string; pcr2: string }>[];
 }
@@ -28,9 +24,13 @@ export interface EnvironmentConfig {
 const oprfNodes = (domain: string) =>
   [0, 1, 2, 3, 4].flatMap(node => [`https://node${node}.us.${domain}`, `wss://node${node}.us.${domain}`]);
 
+/** World Chain (chain 480) JSON-RPC; both environments' RP registries are deployed there. */
+export const WORLD_CHAIN_RPC_URL = "https://worldchain-mainnet.g.alchemy.com/public";
+
 /** Services that are the same for every environment. */
 export const SHARED_CONNECT_SRC: readonly string[] = Object.freeze([
   "https://wld-ml-face-engine-public.worldcoin.org", // Public face-engine model CDN.
+  new URL(WORLD_CHAIN_RPC_URL).origin,
   // Requests may arrive through either bridge; payloads are end-to-end encrypted.
   "https://bridge.worldcoin.org",
   "https://staging-bridge.worldcoin.org",
@@ -38,7 +38,7 @@ export const SHARED_CONNECT_SRC: readonly string[] = Object.freeze([
 
 /**
  * Everything that differs between staging and production. Each environment must name
- * all of its own services here; `api/test/environment.test.ts` fails if production
+ * all of its own services here; `tests/deployment/environment.test.ts` fails if production
  * references a staging host or the two environments share a protocol service.
  */
 export const ENVIRONMENTS: Readonly<Record<ProtocolEnvironment, EnvironmentConfig>> = Object.freeze({
@@ -85,22 +85,12 @@ export function connectSources(environment: ProtocolEnvironment): readonly strin
   const config = ENVIRONMENTS[environment];
   const endpoint = config.selfieEnrollment ? new URL(config.selfieEnrollment.endpoint) : undefined;
   const tee = endpoint ? [`${endpoint.protocol}//${endpoint.host}`] : [];
-  const challengeUrl = environment === "staging" ? config.selfieEnrollment?.ownershipChallengeUrl : undefined;
-  return [...SHARED_CONNECT_SRC, ...config.connectSrc, config.signupServiceOrigin, ...tee,
-    ...(challengeUrl ? [new URL(challengeUrl).href] : []),
-  ];
+  return [...SHARED_CONNECT_SRC, ...config.connectSrc, config.signupServiceOrigin, ...tee];
 }
 
 export function parseAppEnvironment(value: unknown): ProtocolEnvironment {
   if (value === "staging" || value === "production") return value;
   throw new Error("APP_ENV must be staging or production.");
-}
-
-export function parsePoseGuardTestMode(value: unknown, environment: ProtocolEnvironment): boolean {
-  if (value === undefined || value === "false") return false;
-  if (value !== "true") throw new Error("VITE_POSEGUARD_TEST_MODE must be true or false.");
-  if (environment !== "staging") throw new Error("PoseGuard test mode requires a staging build.");
-  return true;
 }
 
 /** Validate where the configured build is served; the hostname never selects its network. */

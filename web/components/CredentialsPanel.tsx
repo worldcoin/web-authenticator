@@ -2,9 +2,9 @@ import { Button } from "../design/Button";
 import { Icon } from "../design/Icon";
 import type { CredentialMetadata } from "../lib/walletkit";
 
-export function CredentialsPanel({ records, onPreview, onLock }: {
+export function CredentialsPanel({ records, onSetUpSelfieCheck, onLock }: {
   records: CredentialMetadata[];
-  onPreview: () => void;
+  onSetUpSelfieCheck?: () => void;
   onLock: () => void;
 }) {
   const hasSelfie = records.some(record => record.issuerSchemaId === 11n && !record.isExpired);
@@ -25,10 +25,10 @@ export function CredentialsPanel({ records, onPreview, onLock }: {
     {!hasSelfie && <><div className="flex justify-between border-b border-stroke-secondary pt-6 pb-2"><h2 className="text-l3">Add to this World ID</h2></div>
       <div className="flex items-center gap-3 border-b border-stroke-secondary py-4">
         <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-full border border-dashed border-stroke-secondary text-foreground-secondary"><Icon icon="plus" /></span>
-        <div className="flex-1"><p className="text-b1">Proof of Presence</p><p className="text-b3 text-foreground-secondary">Verify with a selfie</p></div>
-        <Button buttonStyle="tertiary40" onClick={onPreview}>Set up Proof of Presence</Button>
+        <div className="flex-1"><p className="text-b1">Proof of Presence</p><p className="text-b3 text-foreground-secondary">{onSetUpSelfieCheck ? "Verify with a selfie" : "Not available yet"}</p></div>
+        {onSetUpSelfieCheck && <Button buttonStyle="tertiary40" onClick={onSetUpSelfieCheck}>Set up Proof of Presence</Button>}
       </div>
-      <p className="mt-3 rounded-lg bg-background-secondary p-3 text-b3 text-foreground-secondary">Proof of Presence setup is not available yet. You can try the camera preview; it won’t issue a credential.</p></>}
+    </>}
     {/* The negative margin lines the ghost button's label up with the content edge. */}
     <div className="mt-auto pt-6"><Button buttonStyle="ghost40" className="-ml-5" onClick={onLock}>Lock authenticator</Button></div>
   </div>;

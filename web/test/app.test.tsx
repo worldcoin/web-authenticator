@@ -2,26 +2,22 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, spyOn, test } from 
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { AuthenticatorAppV1 } from "../App";
-import { bridgeId, signedRequest } from "../../tests/integration/fixtures/request";
-import { DEMO_PATH } from "../../config/demo";
+import { signedRequest } from "../../tests/integration/fixtures/request";
 import { ENVIRONMENTS } from "../../config/environment";
 import type { IncomingRequest } from "../lib/incoming-request";
 import type { WalletKit, CredentialMetadata } from "../lib/walletkit";
 import { RequestExpiredError } from "../lib/proof-request";
-import * as protocol from "../lib/environment";
-import { WalletOpenError } from "../lib/wallet-errors";
+import { WalletBusyElsewhereError, WalletOpenError } from "../lib/wallet-errors";
 import type { ConsentClient } from "../lib/consent";
 import type { RequestWalletSession } from "../lib/wallet-session";
-import * as capture from "../lib/selfie-capture";
-import * as demo from "../lib/demo";
-import * as demoEnrollment from "../lib/demo-enrollment";
 import * as poseGuard from "../lib/poseguard/enrollment";
-import { BUMPER_TINT } from "../components/PoseTargetIndicator";
 
 beforeAll(() => GlobalRegistrator.register({ url: "http://localhost:4173/" }));
+/** A fake enrollment; `unresolved` is whether the issuer may hold a capture it has not issued yet. */
+const fakeEnrollment = (run: poseGuard.RunPoseGuard, unresolved = () => false): poseGuard.PoseGuardEnrollment =>
+  Object.assign(run, { hasUnresolvedSubmission: unresolved });
 // Most tests are about other flows: consent is already decided, so the consent screen never renders.
 const decidedConsent: ConsentClient = { read: async () => "denied", save: async choice => choice };
-const demoAction = "web-authenticator-demo-f47ac10b-58cc-4372-8567-0e02b2c3d479";
 afterAll(() => GlobalRegistrator.unregister());
 // Request flows live at /verify; the landing and authenticator tests visit their own paths.
 const visit = (path: string) => window.history.replaceState(null, "", path);
@@ -30,25 +26,35 @@ afterEach(() => { cleanup(); visit("/"); });
 
 async function fixture(schema: number, available = false) {
   const { payload } = await signedRequest(schema);
-  let records = available ? [{ credentialId: 1n, issuerSchemaId: BigInt(schema), isExpired: false, expiresAt: BigInt(Math.floor(Date.now()/1000)+3600), genesisIssuedAt: 0n } as CredentialMetadata] : [];
-  const calls = { unlocked: 0, prove: 0, deliver: [] as string[], failDelivery: false, listed: 0, deleted: [] as bigint[], failDelete: false, terminated: 0 };
+  const credential = { credentialId: 1n, issuerSchemaId: BigInt(schema), isExpired: false, expiresAt: BigInt(Math.floor(Date.now()/1000)+3600), genesisIssuedAt: 0n } as CredentialMetadata;
+  let records = available ? [credential] : [];
+  const calls = { unlocked: 0, prove: 0, deliver: [] as string[], failDelivery: false, listed: 0, deleted: [] as bigint[], failDelete: false, terminated: 0, busy: 0, idle: 0 };
   const incoming: IncomingRequest = {
-    proof: payload.proof_request, label: "rp_1", actionLabel: payload.action,
+    proof: payload.proof_request, label: "rp_1",
     validate: async () => {}, cancel: async () => {},
     deliver: async proof => { calls.deliver.push(proof); if (calls.failDelivery) throw new Error("Transport unavailable"); },
   };
   const wallet = {
     listCredentials: async () => { calls.listed++; return records; },
     deleteCredential: async (id: bigint) => { calls.deleted.push(id); if (calls.failDelete) throw new Error("private worker error"); records = records.filter(record => record.credentialId !== id); },
+    generateProof: async () => { calls.prove++; return JSON.stringify({ id: "test-request", responses: [{}] }); },
     terminate: () => { calls.terminated++; },
+    holdBusy: async () => { calls.busy++; return () => { calls.idle++; }; },
   } as unknown as WalletKit;
+  // Aborting it is another tab taking the wallet.
+  const takeover = new AbortController();
+  Object.defineProperty(wallet, "takenOver", { value: takeover.signal });
   const services = {
     load: async (): Promise<IncomingRequest | null> => incoming,
     open: async () => wallet,
-    unlock: async (): Promise<RequestWalletSession> => { calls.unlocked++; return { ready: Promise.resolve({ wallet }), dispose: () => wallet.terminate() }; },
-    prove: async () => { calls.prove++; return JSON.stringify({ id: "test-request", responses: [{}] }); },
+    unlock: async (): Promise<RequestWalletSession> => { calls.unlocked++; return session({ wallet }); },
   };
-  return { services, calls, incoming, wallet };
+  function session(ready: { wallet: WalletKit } | { error: unknown }): RequestWalletSession {
+    return { ready: Promise.resolve(ready), takenOver: takeover.signal, holdBusy: async () => () => {}, dispose: () => wallet.terminate() };
+  }
+  /** What a completed enrollment leaves in the wallet. */
+  const issue = () => { records = [credential]; };
+  return { services, calls, incoming, wallet, issue, takeover, session };
 }
 test("unsupported presence requirements stop before passkey setup", async () => {
   const f = await fixture(11); f.incoming.unsupportedReason = "User presence is not implemented.";
@@ -56,40 +62,6 @@ test("unsupported presence requirements stop before passkey setup", async () => 
   expect(await view.findByText("User presence is not implemented.")).toBeTruthy();
   expect(view.queryByRole("button", { name: "Create or unlock with passkey" })).toBeNull();
   expect(view.queryByRole("button", { name: "Start check" })).toBeNull();
-});
-
-test("while the passkey sheet is open the request stays on screen with Continue pending", async () => {
-  const f = await fixture(11);
-  let unlock!: (session: RequestWalletSession) => void;
-  f.services.unlock = () => { f.calls.unlocked++; return new Promise(resolve => { unlock = resolve; }); };
-  const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
-  fireEvent.click(await view.findByRole("button", { name: "Continue" }));
-  const pending = await view.findByRole("button", { name: "Continue" });
-  await waitFor(() => expect(pending.getAttribute("aria-busy")).toBe("true"));
-  expect((pending as HTMLButtonElement).disabled).toBe(true);
-  expect(view.getByRole("heading", { name: "Request from rp_1" })).toBeTruthy();
-  expect(view.getByRole("status").textContent).toBe("Opening authenticator…");
-  // A second tap while pending must not open another passkey sheet.
-  fireEvent.click(pending);
-  expect(f.calls.unlocked).toBe(1);
-  const cancel = view.getByRole("button", { name: "Cancel request" }) as HTMLButtonElement;
-  expect(cancel.disabled).toBe(false);
-  fireEvent.click(cancel);
-  expect(await view.findByRole("heading", { name: "Check cancelled" })).toBeTruthy();
-  unlock({ ready: Promise.resolve({ wallet: f.wallet }), dispose: () => f.wallet.terminate() } as RequestWalletSession);
-});
-
-test("an unavailable passkey shows retry guidance on the same request", async () => {
-  const f = await fixture(11);
-  f.services.unlock = async () => { throw new DOMException("Dismissed", "NotAllowedError"); };
-  const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
-  const button = await view.findByRole("button", { name: "Continue" });
-  fireEvent.click(button);
-  expect((await view.findByRole("alert")).textContent).toContain("timed out");
-  await waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
-  expect(view.getByRole("button", { name: "Continue" })).toBe(button);
-  expect(view.queryByRole("region", { name: "Selfie capture" })).toBeNull();
-  expect(view.queryByText("Something went wrong")).toBeNull();
 });
 
 test("request intro names the RP only after validation, then starts the check", async () => {
@@ -111,35 +83,6 @@ test("request intro names the RP only after validation, then starts the check", 
   expect(opened).toBe(0);
   expect(f.calls.unlocked).toBe(1);
 });
-test("production consent stays actionable while the verified requester name loads from the authenticator", async () => {
-  const f = await fixture(11);
-  const appId = `app_${"a".repeat(32)}`;
-  f.incoming.appId = appId;
-  const response = Promise.withResolvers<Response>();
-  const lookup = spyOn(globalThis, "fetch").mockReturnValue(response.promise);
-  const environment = spyOn(protocol, "currentProtocolEnvironment").mockReturnValue("production");
-  try {
-    const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
-    const start = await view.findByRole("button", { name: "Continue" });
-    expect((start as HTMLButtonElement).disabled).toBe(false);
-    expect(view.getByRole("heading", { name: "Request from rp_1" })).toBeTruthy();
-    expect(lookup.mock.calls[0]?.[0]).toBe(`/api/requester-name?rp_id=rp_1&app_id=${appId}`);
-    response.resolve(Response.json({ name: "Example" }));
-    await view.findByRole("heading", { name: "Request from Example" });
-  } finally { lookup.mockRestore(); environment.mockRestore(); }
-});
-
-test("staging consent uses the validated RP ID without a metadata request", async () => {
-  const f = await fixture(11);
-  f.incoming.appId = `app_${"a".repeat(32)}`;
-  const lookup = spyOn(globalThis, "fetch");
-  try {
-    const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
-    await view.findByRole("heading", { name: "Request from rp_1" });
-    expect(lookup).not.toHaveBeenCalled();
-  } finally { lookup.mockRestore(); }
-});
-
 for (const [name, failure, title] of [
   ["expired", new RequestExpiredError("expired"), "This request has expired"],
   ["invalid", new Error("The RP request signature is invalid."), "This request can’t be verified"],
@@ -217,88 +160,34 @@ test("unreadable consent storage asks again rather than assuming a choice", asyn
   expect(await view.findByRole("heading", { name: "Help improve World ID" })).toBeTruthy();
 });
 
-test("public Selfie capture reuses the unlocked session without another save prompt or a proof", async () => {
+test("a request the wallet cannot answer enrolls a Selfie Check, then proves and delivers", async () => {
   const f = await fixture(11);
-  let opened = 0;
-  f.services.open = async () => { opened++; throw new Error("Public capture must not open a wallet"); };
-  const captureMock = spyOn(capture, "captureSelfie").mockResolvedValue({
-    image: new Blob(["test"], { type: "image/jpeg" }),
-    timing: { guidanceMs: 1, totalMs: 1, width: 640, height: 480 },
-  });
-  try {
-    const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
-    fireEvent.click(await view.findByRole("button", { name: "Continue" }));
-    // Browser lifecycle tests inspect transient animation states with a controlled clock.
-    await waitFor(() => expect(f.calls.terminated).toBe(1), { timeout: 4000 });
-    await waitFor(() => expect(view.queryByRole("region", { name: "Selfie capture" }) === null).toBe(true), { timeout: 4000 });
-    expect(f.calls.unlocked).toBe(1);
-    expect(f.calls.terminated).toBe(1);
-    expect(view.queryByRole("button", { name: "Save with passkey" })).toBeNull();
-    expect(await view.findByRole("heading", { name: "Selfie captured" })).toBeTruthy();
-    expect(view.queryByRole("region", { name: "Selfie capture" }) === null).toBe(true);
-    expect(view.queryByRole("button", { name: /Approve|Set up|Retake|passkey|Go to authenticator/ })).toBeNull();
-    expect(view.queryByRole("button", { name: "Continue" })).toBeNull();
-    expect(opened).toBe(0);
-    expect(f.calls.prove).toBe(0);
-    expect(f.calls.deliver).toHaveLength(0);
-    expect(view.queryByRole("switch", { name: "Dev mode" })).toBeNull();
-  } finally { captureMock.mockRestore(); }
-});
-
-test("the localhost demo opens the wallet and follows PoseGuard directions before reporting a capture result", async () => {
-  visit(DEMO_PATH);
-  const f = await fixture(11, true);
-  const appId = `app_${"0".repeat(32)}` as const;
-  const returnUrl = new URL(DEMO_PATH, window.location.origin).href;
-  Object.assign(f.incoming, { appId, bridgeRequestId: bridgeId, returnUrl, actionLabel: demoAction });
-  const query = `i=${bridgeId}&k=test`;
-  const unexpectedPoll = () => { throw new Error("The local demo must not poll for a proof."); };
-  const create = spyOn(demo, "startDemo").mockResolvedValue({
-    bridgeId, query, returnUrl,
-    config: { app_id: appId, action: demoAction, rp_context: f.incoming.proof },
-    request: {
-      connectorURI: new URL(`/verify?${query}`, returnUrl).href,
-      requestId: bridgeId,
-      pollOnce: unexpectedPoll,
-      pollUntilCompletion: unexpectedPoll,
-      getDebugReport: unexpectedPoll,
-    },
-  });
+  f.incoming.returnUrl = "https://rp.example/done";
+  let finishDelivery!: () => void;
+  const delivery = new Promise<void>(resolve => { finishDelivery = resolve; });
+  const deliver = f.incoming.deliver;
+  f.incoming.deliver = async (...args) => {
+    await deliver(...args);
+    await delivery;
+  };
+  const issuer = poseGuard.selfieIssuer("staging")!;
   let update!: Parameters<poseGuard.RunPoseGuard>[2];
   let finish!: (result: poseGuard.PoseGuardOutcome) => void;
   const outcome = new Promise<poseGuard.PoseGuardOutcome>(resolve => { finish = resolve; });
-  const configure = spyOn(demoEnrollment, "configureDemoEnrollment").mockReturnValue(async (_video, _signal, report) => {
+  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(async (_video, _signal, report) => {
     update = report;
-    update({ phase: "starting", title: "Waiting for your World ID to sync", hint: "", progress: 0, cameraReady: false });
+    update({ phase: "framing", title: "Look straight", hint: "", progress: 0, cameraReady: true, target: null, poseStep: { index: 1, total: 4 } });
     return outcome;
-  });
-  const captureMock = spyOn(capture, "captureSelfie").mockRejectedValue(new Error("The demo requires PoseGuard."));
-  const log = spyOn(console, "info").mockImplementation(() => {});
+  }));
   try {
     const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
-    // The demo creates its request on arrival and hands over to the consent screen at /verify.
-    expect(await view.findByRole("heading", { name: "Request from Web Authenticator" })).toBeTruthy();
-    expect(window.location.pathname).toBe("/verify");
-    expect(create).toHaveBeenCalledTimes(1);
-    expect(log.mock.calls.filter(([event]) => event === "selfie_check_beta_request")).toEqual([
-      ["selfie_check_beta_request", {
-        environment: "staging", action: demoAction, schemaId: 11, appId,
-        rpId: f.incoming.proof.rp_id, requestId: bridgeId, expiresAt: f.incoming.proof.expires_at,
-      }],
-    ]);
+    expect(await view.findByRole("heading", { name: "Request from rp_1" })).toBeTruthy();
     expect(f.calls.unlocked).toBe(0);
     fireEvent.click(view.getByRole("button", { name: "Continue" }));
-    const syncing = await view.findByRole("heading", { name: "Waiting for your World ID to sync" });
-    expect(syncing.closest('[role="status"]')).toBeTruthy();
-    expect(view.getByTestId("camera-loading")).toBeTruthy();
-    act(() => update({ phase: "framing", title: "Getting ready", hint: "", progress: 0, cameraReady: true }));
-    expect(view.queryByTestId("camera-loading")).toBeNull();
-    expect(view.getByTestId("selfie-guidance-pill").textContent).toBe("Getting ready");
-    act(() => update({ phase: "framing", title: "Look straight", hint: "", progress: 0, cameraReady: true, target: null, poseStep: { index: 1, total: 4 } }));
     // Live guidance is a pill over the camera: no text above it, no step count, no icon while framing the centre.
-    const pill = await view.findByTestId("selfie-guidance-pill");
-    expect(pill.textContent).toBe("Look straight");
-    expect(pill.querySelector("svg, [data-icon]")).toBeNull();
+    // The pill first shows the camera starting; the enrollment's first report replaces it.
+    await waitFor(() => expect(view.getByTestId("selfie-guidance-pill").textContent).toBe("Look straight"));
+    expect(view.getByTestId("selfie-guidance-pill").querySelector("svg")).toBeNull();
     expect(view.queryByRole("heading", { name: "Look straight" })).toBeNull();
     expect(view.queryByText(/Step \d of \d/)).toBeNull();
     expect(view.queryByTestId("pose-target-indicator")).toBeNull();
@@ -307,7 +196,7 @@ test("the localhost demo opens the wallet and follows PoseGuard directions befor
     // Holding the centre is guidance, not loading: no spinner once the targets have arrived.
     act(() => update({ phase: "holding", title: "Hold steady", hint: "", progress: 0.12, cameraReady: true, target: null, poseStep: { index: 1, total: 4 } }));
     expect(view.getByTestId("selfie-guidance-pill").textContent).toBe("Hold steady");
-    expect(view.getByTestId("selfie-guidance-pill").querySelector("svg, [data-icon]")).toBeNull();
+    expect(view.getByTestId("selfie-guidance-pill").querySelector("svg")).toBeNull();
     act(() => {
       update({ phase: "captured", title: "Hold steady", hint: "", progress: 0.25,
         cameraReady: true, target: null, poseStep: { index: 1, total: 4 } });
@@ -322,11 +211,11 @@ test("the localhost demo opens the wallet and follows PoseGuard directions befor
     expect(ring.querySelectorAll("circle").length).toBeLessThan(64);
     // The pill's arrow points the same way as the bumper.
     expect(view.getByTestId("selfie-guidance-pill").textContent).toBe("Turn left");
-    expect(view.getByTestId("selfie-guidance-pill").querySelector<HTMLElement>("[data-testid=guidance-arrow]")!.style.transform).toBe("rotate(270deg)");
+    expect(view.getByTestId("guidance-arrow").style.transform).toBe("rotate(270deg)");
     // A left turn puts the bumper and chevron at 270° on the ring; the bumper goes solid while the user holds.
     const indicator = view.getByTestId("pose-target-indicator");
     expect(indicator.dataset).toMatchObject({ angle: "270", aligned: "false" });
-    expect(indicator.querySelector("path")!.getAttribute("stroke")).toBe(BUMPER_TINT);
+    expect(indicator.querySelector("path")!.getAttribute("stroke")).toContain("var(--color-accent-blue) 22%");
     expect(indicator.querySelectorAll("path")[1]!.getAttribute("transform")).toMatch(/rotate\(270\.0\)$/);
     act(() => update({ phase: "holding", title: "Turn left", hint: "", progress: 0.3, cameraReady: true,
       target: { pitch: 0, yaw: 30 }, poseStep: { index: 2, total: 4 } }));
@@ -334,132 +223,89 @@ test("the localhost demo opens the wallet and follows PoseGuard directions befor
     expect(view.getByTestId("pose-target-indicator").querySelector("path")!.getAttribute("stroke")).toBe("currentColor");
     expect(view.queryByRole("heading", { name: "PoseGuard captures accepted" })).toBeNull();
 
-    // The live aperture disappears immediately; only the last dotted outline can dissolve.
+    // Processing replaces the live preview and starts the presence badge.
     act(() => update({ phase: "checking", title: "Processing liveness", hint: "This might take a few seconds", progress: 1, cameraReady: false }));
     expect(view.getByRole("heading", { name: "Processing liveness" })).toBeTruthy();
     expect(view.getByText("This might take a few seconds")).toBeTruthy();
-    expect(view.getByTestId("presence-badge").dataset.result).toBe("pending");
-    expect(view.getByTestId("presence-badge").querySelector("svg circle")).toBeTruthy();
-    expect(view.getByTestId("presence-badge").querySelector("svg g")).toBeNull();
-    expect(view.getByTestId("presence-badge").textContent).toBe("");
+    const badge = view.getByTestId("presence-badge");
+    expect(badge.dataset.result).toBe("pending");
     expect(view.queryByTestId("selfie-guidance-pill")).toBeNull();
-    expect(view.getByTestId("selfie-camera-stage").querySelector("video")!.parentElement!.hidden).toBe(true);
-    expect(view.getByRole("region", { name: "Selfie capture" }).getAttribute("data-camera-handoff")).toBe("true");
-    expect(view.getByTestId("selfie-design-ring").querySelectorAll('[data-filled="true"]')).toHaveLength(19);
+    expect(view.getByTestId("selfie-camera-stage").classList.contains("hidden")).toBe(true);
 
-    finish("captured");
-    expect(await view.findByRole("heading", { name: "PoseGuard captures accepted" })).toBeTruthy();
-    expect(view.getByTestId("presence-badge").dataset.result).toBe("accepted");
-    expect(view.getByTestId("presence-badge").querySelector("svg g path")).toBeTruthy();
-    expect(view.getByTestId("presence-badge").textContent).toBe("W");
-    expect(view.getByText(demoAction)).toBeTruthy();
-    expect(view.queryByText("Use the staging demo to test signup-service.")).toBeNull();
-    expect(view.queryByText("Beta", { exact: true })).toBeNull();
-    expect(view.getByText("Request details")).toBeTruthy();
-    expect(configure).toHaveBeenCalledTimes(1);
-    expect(captureMock).not.toHaveBeenCalled();
+    f.issue();
+    finish("completed");
+    // One badge spans enrollment and proof delivery, and success waits for delivery.
+    expect(await view.findByRole("heading", { name: "Credential received" })).toBeTruthy();
+    expect(view.getByTestId("presence-badge")).toBe(badge);
+    expect(view.queryByTestId("all-set")).toBeNull();
+    finishDelivery();
+    const allSet = await view.findByTestId("all-set", undefined, { timeout: 3_000 });
+    expect(view.getByRole("heading", { name: "You’re all set" })).toBeTruthy();
+    expect([...allSet.querySelectorAll("a")].map(link => link.getAttribute("href"))).toContain("https://rp.example/done");
+    expect(enrollment).toHaveBeenCalledTimes(1);
+    expect(enrollment.mock.calls[0]![1]).toEqual(issuer);
+    expect(f.calls.deliver).toEqual([JSON.stringify({ id: "test-request", responses: [{}] })]);
     expect(f.calls.terminated).toBe(1);
-    expect(f.calls.deliver).toHaveLength(0);
-    expect(view.queryByRole("heading", { name: /verified/i })).toBeNull();
   } finally {
-    create.mockRestore();
-    configure.mockRestore();
-    captureMock.mockRestore();
-    log.mockRestore();
+    finishDelivery();
+    enrollment.mockRestore();
   }
 });
 
-test.each(["accepted", "rejected", "replayed", "saved"] as const)("hosted demo shows the %s proof outcome", async result => {
-  const f = await fixture(11, result === "replayed" || result === "saved");
-  f.wallet.generateProof = async () => {
-    if (result === "replayed") {
-      throw Object.assign(new Error("nullifier_replay"), { name: "WalletKitError", code: "NullifierReplay" });
-    }
-    return "test-proof";
-  };
-  const appId = `app_${"0".repeat(32)}` as const;
-  const returnUrl = new URL(DEMO_PATH, ENVIRONMENTS.staging.appOrigin).href;
-  Object.assign(f.incoming, { appId, bridgeRequestId: bridgeId, returnUrl, actionLabel: demoAction });
-  const query = `i=${bridgeId}&k=test`;
-  const connector = new URL(`/verify?${query}`, returnUrl);
-  const unexpectedPoll = () => { throw new Error("The verifier handles bridge polling."); };
-  const create = spyOn(demo, "startDemo").mockResolvedValue({
-    bridgeId, query, returnUrl,
-    config: { app_id: appId, action: demoAction, rp_context: f.incoming.proof },
-    request: {
-      connectorURI: connector.href, requestId: bridgeId,
-      pollOnce: unexpectedPoll, pollUntilCompletion: unexpectedPoll, getDebugReport: unexpectedPoll,
-    },
+test("an environment issues Selfie Checks only when its configuration names an issuer", () => {
+  expect(poseGuard.selfieIssuer("staging")).toEqual({
+    policy: ENVIRONMENTS.staging.selfieEnrollment!, endpoint: "https://app.stage.face.worldcoin.org/api/v2/identity",
   });
-  const configure = spyOn(demoEnrollment, "configureDemoEnrollment").mockReturnValue(async () => "completed");
-  const verdict = Promise.withResolvers<void>();
-  const verify = spyOn(demo, "verifyDemo").mockReturnValue(verdict.promise);
-  const log = spyOn(console, "info").mockImplementation(() => {});
-  const browser = (window as typeof window & { happyDOM?: { setURL(url: string): void } }).happyDOM;
-  if (!browser) throw new Error("Expected a detached browser fixture.");
-  const originalUrl = window.location.href;
-  browser.setURL(returnUrl);
+  expect(ENVIRONMENTS.production.selfieEnrollment).toBeNull();
+  expect(poseGuard.selfieIssuer("production")).toBeUndefined();
+});
+
+test.each(["saved", "replayed", "undelivered", "no issuer", "ineligible", "wallet failure"] as const)("a request answered without the camera: %s", async outcome => {
+  const f = await fixture(11, outcome === "saved" || outcome === "replayed" || outcome === "undelivered");
+  f.incoming.returnUrl = "https://rp.example/done";
+  let declined = 0;
+  f.incoming.cancel = async () => { declined++; };
+  if (outcome === "replayed") {
+    f.wallet.generateProof = async () => { throw Object.assign(new Error("nullifier_replay"), { name: "WalletKitError", code: "NullifierReplay" }); };
+  }
+  if (outcome === "undelivered") f.calls.failDelivery = true;
+  // A Selfie credential outside the request's date bounds cannot be replaced by enrolling again.
+  if (outcome === "ineligible") f.wallet.listCredentials = async () => [{ credentialId: 2n, issuerSchemaId: 11n, isExpired: false, expiresAt: 1n, genesisIssuedAt: 0n } as CredentialMetadata];
+  if (outcome === "wallet failure") {
+    f.services.unlock = async () => f.session({ error: new WalletOpenError("Registration is unavailable.") });
+  }
+  const issuer = spyOn(poseGuard, "selfieIssuer");
+  if (outcome === "no issuer") issuer.mockReturnValue(undefined);
+  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment");
   try {
     const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
     fireEvent.click(await view.findByRole("button", { name: "Continue" }));
-    if (result === "replayed") {
+    if (outcome === "saved") {
+      const allSet = await view.findByTestId("all-set", undefined, { timeout: 3_000 });
+      expect([...allSet.querySelectorAll("a")].map(link => link.getAttribute("href"))).toContain("https://rp.example/done");
+      expect(f.calls.deliver).toEqual([JSON.stringify({ id: "test-request", responses: [{}] })]);
+    } else if (outcome === "replayed") {
       expect(await view.findByRole("heading", { name: "Proof already created" })).toBeTruthy();
-      expect(view.getByText("The authenticator detected a nullifier replay for this action.")).toBeTruthy();
-      expect(view.queryByRole("button", { name: "Try again" })).toBeNull();
-      expect(configure).not.toHaveBeenCalled();
       expect(f.calls.deliver).toEqual([]);
-      expect(verify).not.toHaveBeenCalled();
-      // Returning ends the attempt; it must not start another request on its own.
-      fireEvent.click(view.getByRole("button", { name: "Return to demo" }));
-      expect(await view.findByRole("heading", { name: "Check cancelled" })).toBeTruthy();
-      expect(view.getByRole("button", { name: "Create another request" })).toBeTruthy();
-      expect(create).toHaveBeenCalledTimes(1);
-      return;
-    }
-    if (result === "saved") {
-      // A saved credential skips capture: the same badge opening, then the same end screen.
-      expect(await view.findByRole("heading", { name: "Generating proof" })).toBeTruthy();
-      expect(view.getByTestId("presence-badge").dataset.result).toBe("pending");
-      expect(view.queryByRole("button", { name: "Menu" })).toBeNull();
-      expect(configure).not.toHaveBeenCalled();
-      expect(f.calls.deliver).toEqual(["test-proof"]);
-      verdict.resolve();
-      expect(await view.findByTestId("all-set", undefined, { timeout: 3_000 })).toBeTruthy();
-      expect(view.getByRole("heading", { name: "You’re all set" })).toBeTruthy();
-      expect(view.queryByRole("button", { name: "Menu" })).toBeNull();
-      return;
-    }
-    // The badge opening loops while the demo verifies the delivered proof.
-    expect((await view.findByTestId("presence-badge")).dataset.result).toBe("pending");
-    expect(view.getByRole("heading", { name: "Credential received" })).toBeTruthy();
-    expect(f.calls.deliver).toEqual(["test-proof"]);
-    expect(configure).toHaveBeenCalledTimes(1);
-    expect(verify).toHaveBeenCalledTimes(1);
-    expect(view.queryByTestId("all-set")).toBeNull();
-    if (result === "accepted") {
-      verdict.resolve();
-      // A verified proof ends here, on the end screen, without returning to /demo.
-      expect(await view.findByTestId("all-set", undefined, { timeout: 3_000 })).toBeTruthy();
-      expect(view.getByRole("heading", { name: "You’re all set" })).toBeTruthy();
-      expect(window.location.pathname).toBe("/verify");
-      // It says the user is done, and offers only the way back to the authenticator: no rerun, since the
-      // passkey now holds the credential.
-      expect(view.getByText("You can close this tab")).toBeTruthy();
-      const links = [...view.getByTestId("all-set").querySelectorAll("a, button")];
-      expect(links.map(link => [link.textContent, link.getAttribute("href")])).toEqual([["Return to authenticator", "/authenticator"]]);
+    } else if (outcome === "undelivered") {
+      expect(await view.findByText("Could not send the proof. Try again.")).toBeTruthy();
+      expect(view.getByRole("button", { name: "Try again" })).toBeTruthy();
+    } else if (outcome === "wallet failure") {
+      expect(await view.findByText("Registration is unavailable.")).toBeTruthy();
+      expect(view.getByRole("button", { name: "Try again" })).toBeTruthy();
     } else {
-      verdict.reject(new Error("The relying party rejected the proof."));
-      expect((await view.findByRole("alert")).textContent).toBe("The relying party rejected the proof.");
-      expect(await view.findByRole("button", { name: "Try again" })).toBeTruthy();
-      expect(view.queryByRole("heading", { name: "New credential verified" })).toBeNull();
+      // Nothing can satisfy the request, so the app is told not to wait.
+      expect(await view.findByRole("heading", { name: "This check can’t be completed here" })).toBeTruthy();
+      expect(view.queryByRole("button", { name: "Try again" })).toBeNull();
+      await waitFor(() => expect(declined).toBe(1));
+      expect(f.calls.prove).toBe(0);
     }
+    expect(enrollment).not.toHaveBeenCalled();
+    expect(view.queryByRole("region", { name: "Selfie capture" })).toBeNull();
+    expect(f.calls.terminated).toBe(1);
   } finally {
-    cleanup();
-    browser.setURL(originalUrl);
-    create.mockRestore();
-    configure.mockRestore();
-    verify.mockRestore();
-    log.mockRestore();
+    issuer.mockRestore();
+    enrollment.mockRestore();
   }
 });
 
@@ -473,39 +319,6 @@ test("public non-Selfie requests stop before capture or wallet access", async ()
   expect(f.calls.listed).toBe(0);
 });
 
-for (const fails of [false, true]) {
-  test(`background account preparation ${fails ? "surfaces failure" : "waits after capture without another passkey"}`, async () => {
-    const f = await fixture(11);
-    const ready = Promise.withResolvers<{ wallet: WalletKit } | { error: unknown }>();
-    f.services.unlock = async () => {
-      f.calls.unlocked++;
-      return { ready: ready.promise, dispose: () => f.wallet.terminate() };
-    };
-    const captureMock = spyOn(capture, "captureSelfie").mockResolvedValue({
-      image: new Blob(["test"], { type: "image/jpeg" }),
-      timing: { guidanceMs: 1, totalMs: 1, width: 640, height: 480 },
-    });
-    try {
-      const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
-      fireEvent.click(await view.findByRole("button", { name: "Continue" }));
-      await waitFor(() => expect(view.getByTestId("request-frame").getAttribute("data-stage")).toBe("preparing"));
-      expect(f.calls.unlocked).toBe(1);
-      expect(f.calls.terminated).toBe(0);
-      expect(view.queryByRole("button", { name: "Save with passkey" })).toBeNull();
-      await act(async () => { ready.resolve(fails ? { error: new WalletOpenError("Registration is unavailable.") } : { wallet: f.wallet }); });
-      if (fails) {
-        await view.findByRole("heading", { name: "Something went wrong" });
-        expect(view.getByText("Registration is unavailable.")).toBeTruthy();
-      } else {
-        await waitFor(() => expect(view.queryByRole("region", { name: "Selfie capture" }) === null).toBe(true), { timeout: 4000 });
-        expect(captureMock).toHaveBeenCalledTimes(1);
-      }
-      expect(f.calls.terminated).toBe(1);
-      expect(f.calls.unlocked).toBe(1);
-    } finally { captureMock.mockRestore(); }
-  });
-}
-
 test("public cancellation closes the request even when the bridge is unavailable", async () => {
   const f = await fixture(11);
   f.incoming.cancel = async () => { throw new Error("offline"); };
@@ -517,10 +330,116 @@ test("public cancellation closes the request even when the bridge is unavailable
   expect(f.calls.prove).toBe(0);
 });
 
-test("standalone creation opens a passkey wallet and offers the Proof of Presence preview", async () => {
+test("a capture runs as busy, and another tab taking the wallet ends the request without answering the app", async () => {
+  const f = await fixture(11);
+  let cancelled = 0;
+  f.incoming.cancel = async () => { cancelled++; };
+  let busy = 0;
+  f.services.unlock = async () => ({ ...f.session({ wallet: f.wallet }), holdBusy: async () => { busy++; return () => {}; } });
+  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(() => new Promise(() => {})));
+  try {
+    const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
+    fireEvent.click(await view.findByRole("button", { name: "Continue" }));
+    expect(await view.findByRole("region", { name: "Selfie capture" })).toBeTruthy();
+    await waitFor(() => expect(busy).toBe(1));
+    act(() => f.takeover.abort());
+    expect(await view.findByRole("heading", { name: "Continued in another tab" })).toBeTruthy();
+    expect(view.queryByRole("link", { name: "Return to the app" })).toBeNull();
+    expect(view.queryByRole("region", { name: "Selfie capture" })).toBeNull();
+    expect(cancelled).toBe(0);
+    expect(f.calls.deliver).toEqual([]);
+    expect(f.calls.terminated).toBe(1);
+  } finally { enrollment.mockRestore(); }
+});
+
+test("a pending enrollment keeps other tabs out until it resolves", async () => {
+  const f = await fixture(11);
+  const holds = { taken: 0, released: 0 };
+  f.services.unlock = async () => ({ ...f.session({ wallet: f.wallet }), holdBusy: async () => { holds.taken++; return () => { holds.released++; }; } });
+  const outcomes: poseGuard.PoseGuardOutcome[] = ["pending", "failed"];
+  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(async () => outcomes.shift()!));
+  try {
+    const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
+    fireEvent.click(await view.findByRole("button", { name: "Continue" }));
+    // Only this tab can store the credential of a submitted capture.
+    const checkStatus = await view.findByRole("button", { name: "Check status" });
+    expect(holds).toEqual({ taken: 1, released: 0 });
+    fireEvent.click(checkStatus);
+    await waitFor(() => expect(outcomes).toEqual([]));
+    await waitFor(() => expect(holds).toEqual({ taken: 1, released: 1 }));
+  } finally { enrollment.mockRestore(); }
+});
+
+for (const unresolved of [true, false]) {
+  test(`a failed attempt ${unresolved ? "keeps" : "releases"} the busy hold when a submitted capture is ${unresolved ? "unresolved" : "resolved"}`, async () => {
+    const f = await fixture(11);
+    const holds = { taken: 0, released: 0 };
+    f.services.unlock = async () => ({ ...f.session({ wallet: f.wallet }), holdBusy: async () => { holds.taken++; return () => { holds.released++; }; } });
+    let attempts = 0;
+    // The issuer accepted the capture, then its status read failed.
+    const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(async () => {
+      attempts++; throw new Error("Status unavailable");
+    }, () => unresolved));
+    try {
+      const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
+      fireEvent.click(await view.findByRole("button", { name: "Continue" }));
+      await waitFor(() => expect(attempts).toBe(1));
+      await waitFor(() => expect(holds).toEqual({ taken: 1, released: unresolved ? 0 : 1 }));
+      // Leaving ends the request and its hold either way.
+      fireEvent.click(view.getByRole("button", { name: "Cancel check" }));
+      await waitFor(() => expect(f.calls.terminated).toBe(1));
+    } finally { enrollment.mockRestore(); }
+  });
+}
+
+test("another tab taking the wallet while credentials load leaves sign-in available", async () => {
+  localStorage.setItem("world-id-wallet-v1", JSON.stringify({ version: 1, credentialId: "ab" }));
+  try {
+    const f = await fixture(11);
+    f.wallet.listCredentials = () => new Promise(() => {});
+    visit("/authenticator");
+    const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
+    fireEvent.click(await view.findByRole("button", { name: "Sign in with passkey" }));
+    expect(await view.findByText("Loading your credentials…")).toBeTruthy();
+    act(() => f.takeover.abort());
+    expect(await view.findByText("Continued in another tab.")).toBeTruthy();
+    expect(view.queryByText("Loading your credentials…")).toBeNull();
+    expect(view.getByRole("button", { name: "Sign in with passkey" })).toBeTruthy();
+  } finally { localStorage.clear(); }
+});
+
+test("a signed-in authenticator locks and says so when another tab takes the wallet", async () => {
+  localStorage.setItem("world-id-wallet-v1", JSON.stringify({ version: 1, credentialId: "ab" }));
+  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(() => new Promise(() => {})));
+  try {
+    const f = await fixture(11);
+    visit("/authenticator");
+    const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
+    fireEvent.click(await view.findByRole("button", { name: "Sign in with passkey" }));
+    expect(await view.findByText("0 credentials in your authenticator.")).toBeTruthy();
+    // Enrolling here keeps other tabs out. Should the wallet still be taken, the camera closes too.
+    fireEvent.click(view.getByRole("button", { name: "Set up Proof of Presence" }));
+    expect(await view.findByRole("region", { name: "Selfie capture" })).toBeTruthy();
+    await waitFor(() => expect(f.calls.busy).toBe(1));
+    act(() => f.takeover.abort());
+    expect(await view.findByText("Continued in another tab.")).toBeTruthy();
+    expect(view.queryByRole("region", { name: "Selfie capture" })).toBeNull();
+    expect(view.queryByText("0 credentials in your authenticator.")).toBeNull();
+    expect(view.getByRole("button", { name: "Sign in with passkey" })).toBeTruthy();
+    expect(view.queryByRole("alert")).toBeNull();
+  } finally { enrollment.mockRestore(); localStorage.clear(); }
+});
+
+test("standalone creation opens a passkey wallet, enrolls a Selfie Check and shows it active", async () => {
   localStorage.clear(); visit("/");
   const f = await fixture(11);
   let mode: string | undefined;
+  let finish!: (result: poseGuard.PoseGuardOutcome) => void;
+  const outcome = new Promise<poseGuard.PoseGuardOutcome>(resolve => { finish = resolve; });
+  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(async (_video, _signal, update) => {
+    update({ phase: "checking", title: "Processing liveness", hint: "This might take a few seconds", progress: 1, cameraReady: false });
+    return outcome;
+  }));
   const view = render(<AuthenticatorAppV1 services={{ ...f.services, open: async (_signal, _progress, selected) => {
     mode = selected;
     localStorage.setItem("world-id-wallet-v1", JSON.stringify({ version: 1, credentialId: "ab" }));
@@ -532,10 +451,73 @@ test("standalone creation opens a passkey wallet and offers the Proof of Presenc
     fireEvent.click(view.getByRole("button", { name: "Create a new World ID" }));
     expect(await view.findByText("0 credentials in your authenticator.")).toBeTruthy();
     expect(mode).toBe("create");
-    expect(view.getByText(/it won’t issue a credential/)).toBeTruthy();
+    expect(view.getByText("Verify with a selfie")).toBeTruthy();
     fireEvent.click(view.getByRole("button", { name: "Set up Proof of Presence" }));
-    expect(await view.findByRole("region", { name: "Selfie capture" })).toBeTruthy();
-  } finally { localStorage.clear(); }
+    expect(await view.findByRole("heading", { name: "Processing liveness" })).toBeTruthy();
+    expect(enrollment.mock.calls[0]!.slice(0, 2)).toEqual([f.wallet, poseGuard.selfieIssuer("staging")!]);
+
+    // Leaving and reopening continues the same enrollment instead of starting another.
+    fireEvent.click(view.getByRole("button", { name: "Back to authenticator" }));
+    fireEvent.click(await view.findByRole("button", { name: "Set up Proof of Presence" }));
+    expect(await view.findByRole("heading", { name: "Processing liveness" })).toBeTruthy();
+    expect(enrollment).toHaveBeenCalledTimes(1);
+
+    f.issue();
+    finish("completed");
+    await view.findByTestId("all-set", undefined, { timeout: 3_000 });
+    // The end screen returns in place: the wallet stays open and lists the new credential.
+    fireEvent.click(view.getByRole("button", { name: "Return to authenticator" }));
+    expect(await view.findByText("1 credential in your authenticator.")).toBeTruthy();
+    expect(view.getByRole("listitem").textContent).toBe("Proof of PresenceActive");
+    expect(view.queryByRole("button", { name: "Set up Proof of Presence" })).toBeNull();
+    expect(view.queryByRole("region", { name: "Selfie capture" })).toBeNull();
+    expect(f.calls.terminated).toBe(0);
+  } finally { enrollment.mockRestore(); localStorage.clear(); }
+});
+
+test.each([
+  { failures: 1, shown: "1 credential in your authenticator." },
+  { failures: 2, shown: "Your credentials could not be loaded. Lock the authenticator and sign in again." },
+])("a credential list that fails to load $failures time(s) after enrollment still ends all set", async ({ failures: failing, shown }) => {
+  localStorage.setItem("world-id-wallet-v1", JSON.stringify({ version: 1, credentialId: "ab" }));
+  visit("/");
+  const f = await fixture(11);
+  const list = f.wallet.listCredentials.bind(f.wallet);
+  let failures = 0;
+  f.wallet.listCredentials = async () => { if (failures-- > 0) throw new Error("private worker error"); return list(); };
+  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(async (_video, _signal, update) => {
+    update({ phase: "checking", title: "Processing liveness", hint: "This might take a few seconds", progress: 1, cameraReady: false });
+    return "completed";
+  }));
+  try {
+    const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
+    fireEvent.click(await view.findByRole("button", { name: "Sign in with passkey" }));
+    await view.findByText("0 credentials in your authenticator.");
+    f.issue(); failures = failing;
+    fireEvent.click(view.getByRole("button", { name: "Set up Proof of Presence" }));
+    await view.findByTestId("all-set", undefined, { timeout: 3_000 });
+    fireEvent.click(view.getByRole("button", { name: "Return to authenticator" }));
+    // Returning loads the list again; one that still cannot load says so.
+    expect(await view.findByText(shown)).toBeTruthy();
+    expect(view.queryByText("private worker error")).toBeNull();
+    // Locking, which the message asks for, clears it.
+    fireEvent.click(view.getByRole("button", { name: "Lock authenticator" }));
+    expect(view.queryByRole("alert")).toBeNull();
+  } finally { enrollment.mockRestore(); localStorage.clear(); }
+});
+
+test("an environment without a Selfie Check issuer does not offer setup", async () => {
+  localStorage.setItem("world-id-wallet-v1", JSON.stringify({ version: 1, credentialId: "ab" }));
+  visit("/");
+  const f = await fixture(11);
+  const issuer = spyOn(poseGuard, "selfieIssuer").mockReturnValue(undefined);
+  try {
+    const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
+    fireEvent.click(await view.findByRole("button", { name: "Sign in with passkey" }));
+    expect(await view.findByText("0 credentials in your authenticator.")).toBeTruthy();
+    expect(view.getByText("Not available yet")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Set up Proof of Presence" })).toBeNull();
+  } finally { issuer.mockRestore(); localStorage.clear(); }
 });
 
 test("saved access requires explicit sign-in and shows credentials without starting camera", async () => {
@@ -560,7 +542,7 @@ test("saved access requires explicit sign-in and shows credentials without start
   } finally { localStorage.clear(); }
 });
 
-test("an active Proof of Presence does not offer setup", async () => {
+test("an active Selfie Check does not offer setup", async () => {
   localStorage.setItem("world-id-wallet-v1", JSON.stringify({ version: 1, credentialId: "ab" }));
   try {
     visit("/");
@@ -630,7 +612,11 @@ test("failed creation restores actions and offers sign-in when a passkey was sav
 for (const [cause, expected] of [
   [new WalletOpenError("Wallet setup is already running in another tab."), "Wallet setup is already running in another tab."],
   [new WalletOpenError("Saved wallet metadata is invalid. Do not clear site data if you need this wallet."), "Saved wallet metadata is invalid. Do not clear site data if you need this wallet."],
-  [new Error("private worker error"), "The encrypted wallet could not initialize. Close other authenticator tabs and retry."],
+  [new Error("private worker error"), "The encrypted wallet could not initialize. Try again."],
+  [new WalletBusyElsewhereError(), "Your authenticator is busy with a check in another tab. Finish or cancel it there, then try again."],
+  // WalletKit's worker gave up on the vault's file handle: a tab that did not hand the wallet over holds it.
+  [Object.assign(new Error("PersistentStorage error: creating sync access handle: NoModificationAllowedError"), { code: "PersistentStorage" }),
+    "Your authenticator is still open in another tab or window. Close it, then try again. If no other tab is open, reload this page."],
 ] as const) {
   test(`wallet errors surface safe recovery guidance: ${expected}`, async () => {
     localStorage.clear(); visit("/");

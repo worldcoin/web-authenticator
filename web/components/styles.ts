@@ -13,6 +13,4 @@ export const copy = "max-w-[313px] text-b1 wrap-anywhere";
 export const body = `${copy} text-foreground-primary`;
 /** Callers choose the colour. */
 export const detailCopy = `${copy} rounded-xl bg-background-secondary px-3 py-2.5`;
-export const errorCopy = `${body} w-full rounded-xl bg-status-error-background p-3`;
 export const actions = "z-6 flex w-full flex-[0] flex-col gap-2 empty:hidden md:max-w-100";
-

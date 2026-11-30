@@ -8,8 +8,6 @@
   --animate-oval-exit: oval-exit 140ms var(--ease-handoff) forwards;
   --animate-arrow-focus: arrow-focus 100ms var(--ease-handoff);
   --animate-request-shimmer: request-shimmer 1.2s linear infinite;
-  --animate-completion-out: completion-out 250ms ease-in both;
-  --animate-selfie-border-complete: selfie-border-complete 300ms ease-in-out both;
 
   @keyframes oval-exit {
     to { opacity: 0; filter: blur(4px); visibility: hidden; }
@@ -19,14 +17,6 @@
   }
   @keyframes request-shimmer {
     to { background-position: -200% 0; }
-  }
-  @keyframes completion-out {
-    to { opacity: 0; }
-  }
-  /* Stretch the ring dots along their contour until they join into a success-green border. */
-  @keyframes selfie-border-complete {
-    from { stroke: var(--color-accent-blue); stroke-dasharray: 0 1; stroke-dashoffset: 0; }
-    to { stroke: var(--color-status-success); stroke-dasharray: 1 0; stroke-dashoffset: 0.5; }
   }
 }
 

@@ -1,8 +1,5 @@
-import { createContext, use, useLayoutEffect, useRef, type RefObject } from "react";
+import { useLayoutEffect, useRef } from "react";
 import { RequesterMark } from "./RequesterMark";
-
-// Local capture returns to /demo for its result. Preserve the playhead through the route change.
-export const DemoBadgeStart = createContext<RefObject<number | null> | null>(null);
 
 const FRAME_MS = 1001 / 30;
 const LAST_RING_FRAME = 33;
@@ -46,8 +43,7 @@ export function PresenceBadge({ done, title, hint }: { done: boolean; title: str
   const figure = useRef<SVGGElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const description = useRef<HTMLParagraphElement>(null);
-  const ownStart = useRef<number | null>(null);
-  const start = use(DemoBadgeStart) ?? ownStart;
+  const start = useRef<number | null>(null);
   const acceptedAt = useRef<number | null>(null);
   const hasHint = Boolean(hint);
 

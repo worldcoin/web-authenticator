@@ -1,10 +1,9 @@
 import { expect, spyOn, test } from "bun:test";
 import { collectPoseGuardImages, poseDirection, type PoseFrame } from "../lib/poseguard/capture";
-import { createPoseGuardEnrollment } from "../lib/poseguard/enrollment";
+import { createPoseGuardEnrollment, holdingBusy, type PoseGuardOutcome } from "../lib/poseguard/enrollment";
 import type { PoseGuardCapture, PoseGuardPrompt } from "../lib/poseguard/types";
-import type { EnrollmentReceipt } from "../lib/signup-service";
-import type { RequestWalletSession } from "../lib/wallet-session";
-import { CAPTURE_ID, CHALLENGE_ID, enrollmentCapture } from "./fixtures/enrollment";
+import type { WalletKit } from "../lib/walletkit";
+import { CAPTURE_ID, enrollmentCapture } from "./fixtures/enrollment";
 
 const prompt: PoseGuardPrompt = {
   targets: [
@@ -115,12 +114,7 @@ test.each([
   expect(camera.encoded).toEqual([...encoded]);
 });
 
-test.each([
-  { label: "production", mode: "production", saveCredential: false },
-  { label: "test", mode: "test", saveCredential: false },
-  { label: "production with saved credential", mode: "production", saveCredential: true },
-  { label: "staging", mode: "staging", saveCredential: true },
-] as const)("submits $label evidence once and resumes from the matching receipt", async ({ mode, saveCredential }) => {
+test("submits the attested capture once, resumes from the matching receipt and stores the credential", async () => {
   const capture = enrollmentCapture();
   const camera = cameraFrames();
   const request = new AbortController();
@@ -129,11 +123,9 @@ test.each([
     attestationHeader: capture.attestation_header,
     encryptedCustody: Uint8Array.of(10, 11),
   };
-  const proof = Uint8Array.of(0xa1, 0x01, 0x02);
   let puts = 0;
   let polls = 0;
   let sdkCalls = 0;
-  let authorizationCalls = 0;
   let stored = 0;
   let closes = 0;
   let closesAtSubmit: number | undefined;
@@ -182,17 +174,9 @@ test.each([
         return { status: "success", enrollment: bundle } as const;
       },
     };
-    const session = { ready: Promise.resolve({ wallet }), dispose() {} } as unknown as RequestWalletSession;
-    const authorize = async (identity: EnrollmentReceipt) => {
-      authorizationCalls++;
-      expect(identity).toEqual({ sub: "0x1f", captureId: CAPTURE_ID });
-      return { challengeId: CHALLENGE_ID, proofCbor: proof };
-    };
-    const signup = mode === "production" ? { mode, authorize, saveCredential: saveCredential ? true as const : undefined } : { mode };
-    const run = createPoseGuardEnrollment(session, {
+    const run = createPoseGuardEnrollment(wallet as unknown as WalletKit, {
       policy: { endpoint: "wss://tee.test", releases: [] },
       endpoint: new URL("/api/v2/identity", server.url).href,
-      ...signup,
     }, request.signal, async (_video, signal) => ({ signal, close() { closes++; }, readFrame: camera.readFrame }));
     const video = {} as HTMLVideoElement;
     const signal = new AbortController().signal;
@@ -201,28 +185,75 @@ test.each([
     await expect(run(video, signal, state => { if (state.phase === "checking") checkingTitles.add(state.title); })).resolves.toBe("completed");
     // The resumed run polls and saves; neither step is named on screen.
     expect([...checkingTitles]).toEqual(["Processing liveness"]);
-    expect({ puts, polls, sdkCalls, authorizationCalls }).toEqual({ puts: 1, polls: 2, sdkCalls: 1, authorizationCalls: mode === "production" ? 1 : 0 });
-    expect(stored).toBe(saveCredential ? 1 : 0);
-    if (saveCredential) await expect(run(video, signal, () => {})).resolves.toBe("completed");
+    expect({ puts, polls, sdkCalls }).toEqual({ puts: 1, polls: 2, sdkCalls: 1 });
+    expect(stored).toBe(1);
+    // A run after the save still reports processing, which the end screen replaces.
+    const afterSave: string[] = [];
+    await expect(run(video, signal, state => afterSave.push(state.phase))).resolves.toBe("completed");
+    expect(afterSave).toEqual(["checking"]);
     expect(puts).toBe(1);
     expect(polls).toBe(2);
-    expect(stored).toBe(saveCredential ? 1 : 0);
+    expect(stored).toBe(1);
     expect(polledSubjects).toEqual(["0x1f", "0x1f"]);
     // The preview is off before anything is submitted: users never watch themselves while it processes.
     expect(closesAtSubmit).toBeGreaterThan(0);
-    expect(submitted.header).toBe(mode === "test" ? btoa("poseguard test attestation") : capture.attestation_header);
+    expect(submitted.header).toBe(capture.attestation_header);
     for (const { name, value } of capture.fields) expect(submitted.body?.get(name)).toBe(value);
-    const sentChallenge = submitted.body?.get("world_id_challenge_id");
-    const sentProof = submitted.body?.get("world_id_ownership_proof");
-    if (mode === "staging") {
-      expect(sentChallenge).toBeNull();
-      expect(sentProof).toBeNull();
-    } else {
-      expect(sentChallenge).toBe(mode === "production" ? CHALLENGE_ID : "00000000-0000-4000-8000-000000000001");
-      expect(sentProof).toBeInstanceOf(File);
-      expect(new Uint8Array(await (sentProof as File).arrayBuffer())).toEqual(mode === "production" ? Uint8Array.of(0xa1, 0x01, 0x02) : Uint8Array.of(0xa0));
-    }
+    expect(submitted.body?.get("world_id_ownership_proof")).toBeNull();
     expect(bundle.encryptedCustody).toEqual(new Uint8Array(2));
+  } finally {
+    await server.stop(true);
+  }
+});
+
+test.each([
+  { status: "ENROLLMENT_FAILED", first: "failed", second: "completed", captures: 2, stored: 1 },
+  { status: "ENROLLMENT_NOT_UNIQUE", first: "duplicate", second: "duplicate", captures: 1, stored: 0 },
+] as const)("a $first enrollment run again ends $second after $captures capture(s)", async ({ status, first, second, captures, stored: expectedStored }) => {
+  const capture = enrollmentCapture();
+  let puts = 0;
+  let sdkCalls = 0;
+  let stored = 0;
+  const server = Bun.serve({
+    hostname: "127.0.0.1",
+    port: 0,
+    fetch(incoming) {
+      if (incoming.method === "PUT") {
+        puts++;
+        return Response.json({}, { status: 202 });
+      }
+      return Response.json(puts === 1
+        ? { status: "NEW", enrollment_status: { capture_id: CAPTURE_ID, status } }
+        : { status: "VERIFIED", enrollment_status: { capture_id: CAPTURE_ID, status: "ENROLLMENT_UNIQUE_SUCCESSFUL", credential: "AQI=" } });
+    },
+  });
+  try {
+    const wallet = {
+      async prepareCredential() { return { sub: "0x1f", blindingFactor: "0x2f" }; },
+      async storeCredential() { stored++; },
+      async enrollSelfieWithPoseGuard(_config: string, _sub: string, _key: Uint8Array, collect: PoseGuardCapture, signal: AbortSignal) {
+        sdkCalls++;
+        await collect(prompt, signal);
+        return { status: "success", enrollment: {
+          fields: capture.fields.map(field => ({ ...field })),
+          attestationHeader: capture.attestation_header,
+          encryptedCustody: Uint8Array.of(10, 11),
+        } } as const;
+      },
+    };
+    const signal = new AbortController().signal;
+    const run = createPoseGuardEnrollment(wallet as unknown as WalletKit, {
+      policy: { endpoint: "wss://tee.test", releases: [] },
+      endpoint: new URL("/api/v2/identity", server.url).href,
+    }, signal, async (_video, signal) => ({ signal, close() {}, readFrame: cameraFrames().readFrame }));
+    const attempt = () => run({} as HTMLVideoElement, signal, () => {});
+
+    await expect(attempt()).resolves.toBe(first);
+    expect(stored).toBe(0);
+    // The issuer answered either way: nothing is left for this tab to recover.
+    expect(run.hasUnresolvedSubmission()).toBe(false);
+    await expect(attempt()).resolves.toBe(second);
+    expect({ puts, sdkCalls, stored }).toEqual({ puts: captures, sdkCalls: captures, stored: expectedStored });
   } finally {
     await server.stop(true);
   }
@@ -274,12 +305,10 @@ test.each(["succeeds", "fails"] as const)("resumes a credential save that %s aft
         await write.promise;
       },
     };
-    const session = { ready: Promise.resolve({ wallet }), dispose() {} } as unknown as RequestWalletSession;
     const signal = new AbortController().signal;
-    const run = createPoseGuardEnrollment(session, {
+    const run = createPoseGuardEnrollment(wallet as unknown as WalletKit, {
       policy: { endpoint: "wss://tee.test", releases: [] },
       endpoint: new URL("/api/v2/identity", server.url).href,
-      mode: "staging",
     }, signal, async (_video, signal) => ({ signal, close() {}, readFrame: camera.readFrame }));
     const attempt = () => run({} as HTMLVideoElement, signal, () => {});
 
@@ -317,19 +346,15 @@ test.each([
     name: "WalletKitError", code: "NetworkError",
   });
   let preparations = 0;
-  const session = {
-    ready: Promise.resolve({ wallet: { async prepareCredential() {
-      if (++preparations === syncsOn) return { sub: "0x1", blindingFactor: "0x2" };
-      throw error;
-    } } }),
-    dispose() {},
-  } as unknown as RequestWalletSession;
+  const wallet = { async prepareCredential() {
+    if (++preparations === syncsOn) return { sub: "0x1", blindingFactor: "0x2" };
+    throw error;
+  } };
   const signal = new AbortController().signal;
   const updates: string[] = [];
-  const run = createPoseGuardEnrollment(session, {
+  const run = createPoseGuardEnrollment(wallet as unknown as WalletKit, {
     policy: { endpoint: "wss://tee.test", releases: [] },
     endpoint: "https://signup.test/api/v2/identity",
-    mode: "test",
   }, signal, async () => { throw new Error("Camera must wait for enrollment preparation."); }, [0, 0]);
 
   await expect(run({} as HTMLVideoElement, signal, state => updates.push(state.title))).rejects.toThrow(rejection);
@@ -351,13 +376,42 @@ test.each([
       return result;
     },
   };
-  const session = { ready: Promise.resolve({ wallet }), dispose() {} } as unknown as RequestWalletSession;
-  const run = createPoseGuardEnrollment(session, {
+  const run = createPoseGuardEnrollment(wallet as unknown as WalletKit, {
     policy: { endpoint: "wss://tee.test", releases: [] },
     endpoint: "https://signup.test/api/v2/identity",
-    mode: "production",
-    async authorize() { throw new Error("The rejected batch cannot be submitted."); },
   }, signal, async (_video, signal) => ({ signal, close() {}, readFrame: camera.readFrame }));
 
   await expect(run({} as HTMLVideoElement, signal, () => {})).rejects.toThrow(message);
+});
+
+test("the busy hold outlives a pending attempt, ends after its cap, and ends with the wallet session", async () => {
+  const holds = { taken: 0, released: 0 };
+  const holdBusy = async () => { holds.taken++; return () => { holds.released++; }; };
+  const outcomes: PoseGuardOutcome[] = ["pending", "pending", "pending"];
+  const enroll = Object.assign(async () => outcomes.shift()!, { hasUnresolvedSubmission: () => true });
+  const video = {} as HTMLVideoElement;
+  const signal = new AbortController().signal;
+
+  const capped = holdingBusy(enroll, holdBusy, async () => {}, new AbortController().signal, 10);
+  expect(await capped(video, signal, () => {})).toBe("pending");
+  expect(holds).toEqual({ taken: 1, released: 0 });
+  await new Promise(resolve => setTimeout(resolve, 30));
+  expect(holds).toEqual({ taken: 1, released: 1 });
+
+  const session = new AbortController();
+  const ended = holdingBusy(enroll, holdBusy, async () => {}, session.signal, 60_000);
+  expect(await ended(video, signal, () => {})).toBe("pending");
+  session.abort();
+  expect(holds).toEqual({ taken: 2, released: 2 });
+
+  // A save that outlived the wait finishes later: the hold ends once nothing is unresolved.
+  let unresolved = true;
+  const settling = holdingBusy(Object.assign(async () => "pending" as const, { hasUnresolvedSubmission: () => unresolved }),
+    holdBusy, async () => {}, new AbortController().signal, 60_000, 5);
+  expect(await settling(video, signal, () => {})).toBe("pending");
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(holds).toEqual({ taken: 3, released: 2 });
+  unresolved = false;
+  await new Promise(resolve => setTimeout(resolve, 20));
+  expect(holds).toEqual({ taken: 3, released: 3 });
 });

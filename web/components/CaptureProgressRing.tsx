@@ -32,19 +32,12 @@ const DOTS = Array.from({ length: DOT_COUNT }, (_, index) => {
     degrees: (segment - 1 + fraction) / 1024 * 360 };
 });
 
-// The completion stroke follows the same contour as the dots.
-const BORDER_PATH = samples.filter((_, index) => index % 4 === 0)
-  .map((point, index) => `${index ? "L" : "M"}${point.x.toFixed(3)} ${point.y.toFixed(3)}`).join(" ") + " Z";
-
 /** Dots within `gap` are left out so an overlay drawn there, such as the PoseGuard bumper, covers clean ring. */
 export function CaptureProgressRing({ progress, gap }: { progress: number; gap?: { degrees: number; span: number } }) {
   const filled = Math.floor(Math.max(0, Math.min(1, progress)) * DOT_COUNT);
   const covered = (degrees: number) => !!gap && Math.abs(((degrees - gap.degrees + 540) % 360) - 180) <= gap.span / 2;
-  // On completion the dots give way to a border that the capture-border stage animates.
   return <svg className="pointer-events-none absolute top-0 left-0 h-auto w-[345.005px] max-w-full text-accent-blue" data-testid="selfie-design-ring" viewBox={RING_VIEW_BOX} fill="none" aria-hidden="true">
-    {DOTS.map(({ x, y, degrees }, index) => covered(degrees) ? null : <circle className="group-data-[transitioning=true]/selfie:invisible" fill={index < filled ? "currentColor" : DOT_TRACK} key={index} cx={x} cy={y} r="2.94866" data-filled={index < filled} />)}
-    <path className="hidden group-data-[transitioning=true]/selfie:block group-data-[stage=capture-border]/sequence:motion-safe:animate-selfie-border-complete" data-testid="selfie-completion-border" d={BORDER_PATH} pathLength={DOT_COUNT}
-      stroke="var(--color-status-success)" strokeWidth="5.89732" strokeLinecap="round" strokeLinejoin="round" strokeDasharray="1 0" strokeDashoffset="0.5" />
+    {DOTS.map(({ x, y, degrees }, index) => covered(degrees) ? null : <circle fill={index < filled ? "currentColor" : DOT_TRACK} key={index} cx={x} cy={y} r="2.94866" data-filled={index < filled} />)}
   </svg>;
 }
 

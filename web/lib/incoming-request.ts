@@ -13,10 +13,7 @@ import {
 
 export type IncomingRequest = {
 	proof: ProofRequest
-	bridgeRequestId?: string
 	label: string
-	appId?: string
-	actionLabel: string
 	returnUrl?: string
 	unsupportedReason?: string
 	validate: (signal: AbortSignal) => Promise<void>
@@ -28,7 +25,7 @@ export type IncomingRequest = {
 export function publicRequestUnsupportedReason(request: IncomingRequest): string | undefined {
 	if (request.unsupportedReason) return request.unsupportedReason
 	if (!request.proof.proof_requests.length || request.proof.proof_requests.some(item => item.issuer_schema_id !== 11))
-		return 'This authenticator currently supports Proof of Presence requests only. Return to the requesting app to choose Proof of Presence.'
+		return 'This authenticator currently supports Selfie Check requests only. Return to the requesting app to choose Selfie Check.'
 }
 
 export async function loadIncomingRequest(
@@ -50,10 +47,7 @@ export async function loadIncomingRequest(
 		throw new Error('Connector and encrypted request return URLs disagree.')
 	return {
 		proof: payload.proof_request,
-		bridgeRequestId: connector.requestId,
 		label: payload.proof_request.rp_id,
-		appId: payload.app_id,
-		actionLabel: payload.action,
 		returnUrl: callback,
 		unsupportedReason: payload.require_user_presence
 			? 'This request requires World App user presence verification. The web authenticator does not implement that check.'
