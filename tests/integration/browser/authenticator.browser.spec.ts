@@ -187,9 +187,9 @@ if (!("bun" in process.versions)) {
       await page.getByRole("button", { name: "Decline" }).click();
       // The cookie choice does not start the check: the request screen names who is asking first.
       await expect(page.getByRole("heading", { name: /^Request from / })).toBeVisible();
-      await expect(page.getByRole("region", { name: "Selfie capture" })).toHaveCount(0);
+      await expect(page.getByRole("region", { name: "Presence Check capture" })).toHaveCount(0);
       await page.getByRole("button", { name: "Continue" }).click();
-      await expect(page.getByRole("region", { name: "Selfie capture" })).toBeVisible();
+      await expect(page.getByRole("region", { name: "Presence Check capture" })).toBeVisible();
     });
   });
 

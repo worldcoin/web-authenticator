@@ -6,7 +6,7 @@ import type { ConsentChoice, ConsentClient, ConsentState } from "./lib/consent";
 
 /** Hides shared chrome while the full-screen camera is open. */
 export const CaptureScreenContext = createContext<(active: boolean) => void>(() => {});
-export const CaptureAnalyticsContext = createContext(false);
+export const AnalyticsConsentContext = createContext(false);
 
 /** Chrome and cookie consent around every route. */
 export function AppShell({ consent }: { consent: ConsentClient }) {
@@ -51,9 +51,9 @@ export function AppShell({ consent }: { consent: ConsentClient }) {
     {consentState !== null && consentScreen && <ConsentScreen busy={consentBusy} error={consentError} onChoose={choice => void chooseConsent(choice)} />}
     <div className="contents" hidden={consentState === null || consentScreen}>
       <CaptureScreenContext value={setCaptureActive}>
-        <CaptureAnalyticsContext value={captureActive && consentState === "granted" && !consentScreen}>
+        <AnalyticsConsentContext value={consentState === "granted" && !consentScreen}>
           <Outlet />
-        </CaptureAnalyticsContext>
+        </AnalyticsConsentContext>
       </CaptureScreenContext>
     </div>
   </AppLayout>;

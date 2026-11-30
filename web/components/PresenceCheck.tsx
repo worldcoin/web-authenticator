@@ -14,7 +14,7 @@ const CAMERA_WIDTH = "w-[min(345px,max(60px,calc((100svh_-_292px)*0.7163)))]";
 const RETRY = "min-h-12 max-w-45 flex-1 rounded-2xl bg-background-secondary p-3 text-[15px] text-foreground hover:bg-[#ededed]";
 
 /** The camera screen: captures with PoseGuard and enrolls through `enroll`, ending on "You're all set". */
-export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onReturn }: {
+export default function PresenceCheck({ onClose, backLabel, enroll, endAction, onReturn }: {
   onClose: () => void;
   backLabel: string;
   enroll: RunPoseGuard;
@@ -93,12 +93,12 @@ export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onR
   const processing = state.phase === "checking" && !state.cameraReady;
   // Live guidance is a pill over the camera; results, errors and processing stay as text above it.
   const pill = !processing && ["starting", "framing", "holding", "captured", "checking"].includes(state.phase);
-  return <section className="group/selfie fixed inset-0 z-40 m-auto flex h-[100svh] w-full max-w-[393px] flex-col overflow-y-auto bg-white px-6 pt-[max(16px,env(safe-area-inset-top))] pb-[max(20px,env(safe-area-inset-bottom))]" data-state={state.phase} data-camera-ready={state.cameraReady} aria-label="Selfie capture">
+  return <section className="group/selfie fixed inset-0 z-40 m-auto flex h-[100svh] w-full max-w-[393px] flex-col overflow-y-auto bg-white px-6 pt-[max(16px,env(safe-area-inset-top))] pb-[max(20px,env(safe-area-inset-bottom))]" data-state={state.phase} data-camera-ready={state.cameraReady} aria-label="Presence Check capture">
     <header className="relative flex min-h-11 items-center justify-center">
       <button className="absolute left-0 grid size-11 place-items-center rounded-full bg-background-secondary text-foreground hover:bg-[#ededed]" type="button" aria-label={backLabel} onClick={close}><img className="size-6" src="/assets/figma/close.svg" alt="" /></button>
     </header>
     <div className="flex flex-1 flex-col items-center justify-center gap-2 py-2 text-center">
-      <h1 className="sr-only">Selfie check</h1>
+      <h1 className="sr-only">Proof of Presence</h1>
       {processing && <ProcessingStatus title={state.title} hint={state.hint} done={allSet} endAction={endAction} onReturn={onReturn} />}
       {!pill && !processing && <div role="status" aria-live="polite" aria-atomic="true" className="w-full text-center">
         <h2 className="text-[15px] leading-[1.3] text-foreground" data-testid="selfie-guidance">{state.title}</h2>

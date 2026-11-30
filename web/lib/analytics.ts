@@ -3,10 +3,14 @@ import { AnalyticsEvents, type AnalyticsEventName, type AnalyticsEventProperties
 import { currentProtocolEnvironment } from "./environment";
 import { logAnalyticsFailure } from "./flow-logging";
 
+/** In-memory correlation for the events from one request. */
+export type AnalyticsSession = { distinctId?: string };
+
 /** Delivers a consented event through the app backend's fuzzy capture proxy. */
 export async function captureAnalyticsEvent<Event extends AnalyticsEventName>(
   event: Event,
   properties: AnalyticsEventProperties<Event>,
+  session: AnalyticsSession,
 ): Promise<void> {
   const token = import.meta.env.VITE_POSTHOG_PROJECT_TOKEN?.trim();
   if (!token) return;
@@ -18,8 +22,8 @@ export async function captureAnalyticsEvent<Event extends AnalyticsEventName>(
 
   try {
     const environment = currentProtocolEnvironment();
-    // The proxy requires a session ID to schedule delivery. This ID is unique to the event.
-    const id = crypto.randomUUID();
+    // The proxy uses the session ID to apply the same scheduling delay to related events.
+    const id = session.distinctId ??= crypto.randomUUID();
     const response = await fetch(ENVIRONMENTS[environment].posthogCaptureUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -34,7 +38,7 @@ export async function captureAnalyticsEvent<Event extends AnalyticsEventName>(
           environment,
           $session_id: id,
           drop_session_and_geo: true,
-          // TODO: Have app-backend-rest preserve this flag when forwarding this event.
+          // TODO: Have app-backend-rest preserve this flag when forwarding these events.
           $process_person_profile: false,
         },
       }),
