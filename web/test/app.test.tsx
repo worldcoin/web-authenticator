@@ -163,6 +163,13 @@ test("unreadable consent storage asks again rather than assuming a choice", asyn
 test("a request the wallet cannot answer enrolls a Selfie Check, then proves and delivers", async () => {
   const f = await fixture(11);
   f.incoming.returnUrl = "https://rp.example/done";
+  let finishDelivery!: () => void;
+  const delivery = new Promise<void>(resolve => { finishDelivery = resolve; });
+  const deliver = f.incoming.deliver;
+  f.incoming.deliver = async (...args) => {
+    await deliver(...args);
+    await delivery;
+  };
   const issuer = poseGuard.selfieIssuer("staging")!;
   let update!: Parameters<poseGuard.RunPoseGuard>[2];
   let finish!: (result: poseGuard.PoseGuardOutcome) => void;
@@ -204,11 +211,11 @@ test("a request the wallet cannot answer enrolls a Selfie Check, then proves and
     expect(ring.querySelectorAll("circle").length).toBeLessThan(64);
     // The pill's arrow points the same way as the bumper.
     expect(view.getByTestId("selfie-guidance-pill").textContent).toBe("Turn left");
-    expect(view.getByTestId("selfie-guidance-pill").querySelector("svg")!.style.transform).toBe("rotate(270deg)");
+    expect(view.getByTestId("guidance-arrow").style.transform).toBe("rotate(270deg)");
     // A left turn puts the bumper and chevron at 270° on the ring; the bumper goes solid while the user holds.
     const indicator = view.getByTestId("pose-target-indicator");
     expect(indicator.dataset).toMatchObject({ angle: "270", aligned: "false" });
-    expect(indicator.querySelector("path")!.getAttribute("stroke")).toBe("#c8e4fe");
+    expect(indicator.querySelector("path")!.getAttribute("stroke")).toContain("var(--color-accent-blue) 22%");
     expect(indicator.querySelectorAll("path")[1]!.getAttribute("transform")).toMatch(/rotate\(270\.0\)$/);
     act(() => update({ phase: "holding", title: "Turn left", hint: "", progress: 0.3, cameraReady: true,
       target: { pitch: 0, yaw: 30 }, poseStep: { index: 2, total: 4 } }));
@@ -216,18 +223,22 @@ test("a request the wallet cannot answer enrolls a Selfie Check, then proves and
     expect(view.getByTestId("pose-target-indicator").querySelector("path")!.getAttribute("stroke")).toBe("currentColor");
     expect(view.queryByRole("heading", { name: "PoseGuard captures accepted" })).toBeNull();
 
-    // Processing shows its message alone: no oval, ring or camera preview.
+    // Processing replaces the live preview and starts the presence badge.
     act(() => update({ phase: "checking", title: "Processing liveness", hint: "This might take a few seconds", progress: 1, cameraReady: false }));
     expect(view.getByRole("heading", { name: "Processing liveness" })).toBeTruthy();
     expect(view.getByText("This might take a few seconds")).toBeTruthy();
-    expect(view.getByTestId("processing-glyph")).toBeTruthy();
+    const badge = view.getByTestId("presence-badge");
+    expect(badge.dataset.result).toBe("pending");
     expect(view.queryByTestId("selfie-guidance-pill")).toBeNull();
     expect(view.getByTestId("selfie-camera-stage").classList.contains("hidden")).toBe(true);
 
     f.issue();
     finish("completed");
-    // The proof is created and sent while the same spinner runs.
+    // One badge spans enrollment and proof delivery, and success waits for delivery.
     expect(await view.findByRole("heading", { name: "Credential received" })).toBeTruthy();
+    expect(view.getByTestId("presence-badge")).toBe(badge);
+    expect(view.queryByTestId("all-set")).toBeNull();
+    finishDelivery();
     const allSet = await view.findByTestId("all-set", undefined, { timeout: 3_000 });
     expect(view.getByRole("heading", { name: "You’re all set" })).toBeTruthy();
     expect([...allSet.querySelectorAll("a")].map(link => link.getAttribute("href"))).toContain("https://rp.example/done");
@@ -236,6 +247,7 @@ test("a request the wallet cannot answer enrolls a Selfie Check, then proves and
     expect(f.calls.deliver).toEqual([JSON.stringify({ id: "test-request", responses: [{}] })]);
     expect(f.calls.terminated).toBe(1);
   } finally {
+    finishDelivery();
     enrollment.mockRestore();
   }
 });
@@ -406,7 +418,7 @@ test("a signed-in authenticator locks and says so when another tab takes the wal
     fireEvent.click(await view.findByRole("button", { name: "Sign in with passkey" }));
     expect(await view.findByText("0 credentials in your authenticator.")).toBeTruthy();
     // Enrolling here keeps other tabs out. Should the wallet still be taken, the camera closes too.
-    fireEvent.click(view.getByRole("button", { name: "Set up Selfie Check" }));
+    fireEvent.click(view.getByRole("button", { name: "Set up Proof of Presence" }));
     expect(await view.findByRole("region", { name: "Selfie capture" })).toBeTruthy();
     await waitFor(() => expect(f.calls.busy).toBe(1));
     act(() => f.takeover.abort());
@@ -440,13 +452,13 @@ test("standalone creation opens a passkey wallet, enrolls a Selfie Check and sho
     expect(await view.findByText("0 credentials in your authenticator.")).toBeTruthy();
     expect(mode).toBe("create");
     expect(view.getByText("Verify with a selfie")).toBeTruthy();
-    fireEvent.click(view.getByRole("button", { name: "Set up Selfie Check" }));
+    fireEvent.click(view.getByRole("button", { name: "Set up Proof of Presence" }));
     expect(await view.findByRole("heading", { name: "Processing liveness" })).toBeTruthy();
     expect(enrollment.mock.calls[0]!.slice(0, 2)).toEqual([f.wallet, poseGuard.selfieIssuer("staging")!]);
 
     // Leaving and reopening continues the same enrollment instead of starting another.
     fireEvent.click(view.getByRole("button", { name: "Back to authenticator" }));
-    fireEvent.click(await view.findByRole("button", { name: "Set up Selfie Check" }));
+    fireEvent.click(await view.findByRole("button", { name: "Set up Proof of Presence" }));
     expect(await view.findByRole("heading", { name: "Processing liveness" })).toBeTruthy();
     expect(enrollment).toHaveBeenCalledTimes(1);
 
@@ -456,8 +468,8 @@ test("standalone creation opens a passkey wallet, enrolls a Selfie Check and sho
     // The end screen returns in place: the wallet stays open and lists the new credential.
     fireEvent.click(view.getByRole("button", { name: "Return to authenticator" }));
     expect(await view.findByText("1 credential in your authenticator.")).toBeTruthy();
-    expect(view.getByRole("listitem").textContent).toBe("◎Selfie CheckActive");
-    expect(view.queryByRole("button", { name: "Set up Selfie Check" })).toBeNull();
+    expect(view.getByRole("listitem").textContent).toBe("Proof of PresenceActive");
+    expect(view.queryByRole("button", { name: "Set up Proof of Presence" })).toBeNull();
     expect(view.queryByRole("region", { name: "Selfie capture" })).toBeNull();
     expect(f.calls.terminated).toBe(0);
   } finally { enrollment.mockRestore(); localStorage.clear(); }
@@ -482,7 +494,7 @@ test.each([
     fireEvent.click(await view.findByRole("button", { name: "Sign in with passkey" }));
     await view.findByText("0 credentials in your authenticator.");
     f.issue(); failures = failing;
-    fireEvent.click(view.getByRole("button", { name: "Set up Selfie Check" }));
+    fireEvent.click(view.getByRole("button", { name: "Set up Proof of Presence" }));
     await view.findByTestId("all-set", undefined, { timeout: 3_000 });
     fireEvent.click(view.getByRole("button", { name: "Return to authenticator" }));
     // Returning loads the list again; one that still cannot load says so.
@@ -504,7 +516,7 @@ test("an environment without a Selfie Check issuer does not offer setup", async 
     fireEvent.click(await view.findByRole("button", { name: "Sign in with passkey" }));
     expect(await view.findByText("0 credentials in your authenticator.")).toBeTruthy();
     expect(view.getByText("Not available yet")).toBeTruthy();
-    expect(view.queryByRole("button", { name: "Set up Selfie Check" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Set up Proof of Presence" })).toBeNull();
   } finally { issuer.mockRestore(); localStorage.clear(); }
 });
 
@@ -538,7 +550,7 @@ test("an active Selfie Check does not offer setup", async () => {
     const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
     fireEvent.click(await view.findByRole("button", { name: "Sign in with passkey" }));
     expect(await view.findByText("1 credential in your authenticator.")).toBeTruthy();
-    expect(view.queryByRole("button", { name: "Set up Selfie Check" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Set up Proof of Presence" })).toBeNull();
   } finally { localStorage.clear(); }
 });
 

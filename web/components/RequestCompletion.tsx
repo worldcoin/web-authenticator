@@ -1,4 +1,6 @@
-import { actions, centeredLayout, completionTitle, copy, detailCopy, messageBlock, primaryAction, returnLink, screenContent, secondaryAction } from "./styles";
+import { Button } from "../design/Button";
+import { buttonStyle } from "../design/buttons";
+import { actions, centeredLayout, completionTitle, copy, detailCopy, messageBlock, screenContent } from "./styles";
 
 const MESSAGES = {
   cancelled: ["Check cancelled", "You can close this tab and return to the app."],
@@ -21,12 +23,12 @@ export function RequestCompletion({ state, returnUrl, detail, onRetry }: {
     <div className={screenContent} data-testid="request-completion" role="status">
       <div className={`${centeredLayout} gap-6`}>
         <img className="h-14 w-[56.0035px]" src="/assets/figma/request-selfie-emblem.svg" alt="" />
-        <div className={`${messageBlock} gap-3`}><h1 className={completionTitle}>{title}</h1><p className={`${copy} text-[17px] text-foreground-secondary`}>{description}</p>{detail && <p className={`${detailCopy} text-foreground-secondary`}>{detail}</p>}</div>
+        <div className={`${messageBlock} gap-3`}><h1 className={completionTitle}>{title}</h1><p className={`${copy} text-foreground-secondary`}>{description}</p>{detail && <p className={`${detailCopy} text-foreground-secondary`}>{detail}</p>}</div>
       </div>
     </div>
     <div className={actions}>
-      {onRetry && <button className={primaryAction} onClick={onRetry}>Try again</button>}
-      {returnUrl && <a className={`${onRetry ? secondaryAction : primaryAction} ${returnLink}`} href={returnUrl}>Return to the app</a>}
+      {onRetry && <Button buttonStyle="primary48" className="w-full" onClick={onRetry}>Try again</Button>}
+      {returnUrl && <a className={`${buttonStyle(onRetry ? "tertiary48" : "primary48")} w-full`} href={returnUrl}>Return to the app</a>}
     </div>
   </>;
 }

@@ -1,7 +1,8 @@
-import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
+import { lazy, Suspense, use, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { RequestControlsContext } from "./AppShell";
 import { RequestIntro } from "./components/RequestIntro";
 import { RequestCompletion } from "./components/RequestCompletion";
-import { ProcessingStatus, type EndAction } from "./components/ProcessingGlyph";
+import { ProcessingStatus, type EndAction } from "./components/ProcessingStatus";
 import { checkRequestCredentials, publicRequestUnsupportedReason, type IncomingRequest } from "./lib/incoming-request";
 import { checkExpiry, RequestExpiredError } from "./lib/proof-request";
 import type { RequestWalletSession } from "./lib/wallet-session";
@@ -10,7 +11,7 @@ import type { WalletKit } from "./lib/walletkit";
 import { abortable, onAbort } from "./lib/async";
 import { createPoseGuardEnrollment, holdingBusy, selfieIssuer, type RunPoseGuard } from "./lib/poseguard/enrollment";
 import { ProofReplayedError, proveAndDeliver } from "./lib/prove";
-import { actions, body, captureFrame, centeredLayout, consentFrame, requestFrame, screenContent, secondaryAction } from "./components/styles";
+import { captureFrame, requestFrame } from "./components/styles";
 
 const SelfieCheck = lazy(() => import("./components/SelfieCheck"));
 // Shown once a credential is in the wallet, while the proof is created and sent.
@@ -39,12 +40,19 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
   const [keptReturnUrl, setReturnUrl] = useState<string>();
   const returnUrl = incoming?.returnUrl ?? keptReturnUrl;
   const [notice, setNotice] = useState<string>();
+  const [departingRequester, setDepartingRequester] = useState<string>();
   const [opening, setOpening] = useState(false);
   const [openProgress, setOpenProgress] = useState("Opening authenticator…");
   const operation = useRef<AbortController | null>(null);
   const declining = useRef<AbortController | null>(null);
   const session = useRef<RequestWalletSession | null>(null);
   const unsupported = incoming ? publicRequestUnsupportedReason(incoming) : undefined;
+  const proving = flow.stage === "proving" || flow.stage === "all-set";
+  const setControlsHidden = use(RequestControlsContext);
+  useLayoutEffect(() => {
+    setControlsHidden(proving);
+    return () => setControlsHidden(false);
+  }, [proving, setControlsHidden]);
 
   const stop = useCallback(() => {
     operation.current?.abort(new DOMException("The request flow stopped.", "AbortError")); operation.current = null;
@@ -120,6 +128,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
       checkExpiry(incoming.proof);
 
       if (credentials.satisfied) {
+        setDepartingRequester(incoming.label);
         setFlow({ stage: "proving" });
         const release = await current.holdBusy();
         try {
@@ -135,6 +144,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
       const enroll = createPoseGuardEnrollment(ready.wallet, issuer, controller.signal);
       // A tab that opens later is refused while a capture, issuance or proof runs here, and
       // while a submitted capture is unresolved: only this tab can recover its credential.
+      setDepartingRequester(incoming.label);
       setFlow({ stage: "capture", enroll: holdingBusy(enroll, () => current.holdBusy(), async (signal, update) => {
         update({ phase: "checking", ...PROVING, progress: 1, cameraReady: false });
         // A replayed action replaces the capture screen, so its outcome is never shown.
@@ -151,19 +161,11 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
   const cancel = () => { if (incoming) void decline(incoming, "cancelled"); else end("cancelled"); };
   const endAction: EndAction | undefined = returnUrl ? { label: "Return to the app", href: returnUrl } : undefined;
 
-  if (flow.stage === "proving" || flow.stage === "all-set") return <section className="fixed inset-0 z-40 m-auto flex h-[100svh] w-full max-w-[393px] flex-col items-center justify-center bg-white px-6 text-center" aria-label="Selfie check">
-    <ProcessingStatus title={PROVING.hint} done={flow.stage === "all-set"} endAction={endAction} />
-  </section>;
-
-  if (opening) return <div className={requestFrame}>
-    <div className={screenContent}><div className={centeredLayout}>
-      <p className={body} role="status">{openProgress}</p>
-    </div></div>
-    <div className={actions}><button className={secondaryAction} onClick={cancel}>Cancel request</button></div>
-  </div>;
-
   if (flow.stage === "error") return <div className={requestFrame}>
-    <RequestCompletion state="error" detail={flow.detail} returnUrl={returnUrl} onRetry={() => setFlow({ stage: "intro" })} />
+    <RequestCompletion state="error" detail={flow.detail} returnUrl={returnUrl} onRetry={() => {
+      setDepartingRequester(undefined);
+      setFlow({ stage: "intro" });
+    }} />
   </div>;
 
   // Expiry unmounts an unfinished capture.
@@ -171,24 +173,36 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
     <RequestCompletion state="expired" returnUrl={returnUrl} />
   </div>;
 
-  if (flow.stage === "capture") return <div className={captureFrame} data-testid="request-frame">
-    <Suspense fallback={<p role="status">Opening Selfie Check…</p>}>
-      <SelfieCheck onClose={cancel} backLabel="Cancel check" enroll={flow.enroll} endAction={endAction} />
-    </Suspense>
-  </div>;
-
-  if (flow.stage !== "intro") return <div className={requestFrame}>
+  if (flow.stage === "cancelled" || flow.stage === "expired" || flow.stage === "replayed" ||
+    flow.stage === "unavailable" || flow.stage === "handed-off") return <div className={requestFrame}>
     <RequestCompletion state={flow.stage} returnUrl={flow.stage === "handed-off" ? undefined : returnUrl} detail={notice} />
   </div>;
 
-  return <div className={consentFrame}>
-    <RequestIntro
-      state={loading ? "verifying" : expired ? "expired" : failed || !incoming ? "invalid" : unsupported ? "unsupported" : "ready"}
-      rp={incoming?.label}
-      reason={unsupported}
-      returnUrl={incoming?.returnUrl}
-      onStart={() => void start()}
-      onCancel={cancel}
-    />
+  const intro = flow.stage === "intro";
+  return <div className={captureFrame}>
+    {proving && <section data-request-destination className={captureFrame} aria-label="Proof of Presence">
+      <ProcessingStatus title={PROVING.hint} done={flow.stage === "all-set"} endAction={endAction} />
+    </section>}
+    {flow.stage === "capture" && <Suspense fallback={<p className="sr-only" role="status">Opening Proof of Presence…</p>}>
+      <div data-request-destination className={captureFrame} data-testid="request-frame">
+        <SelfieCheck fromRequest onClose={cancel} backLabel="Cancel check" enroll={flow.enroll} endAction={endAction} />
+      </div>
+    </Suspense>}
+    {(intro || departingRequester !== undefined) && <div
+      className={`${requestFrame} ${intro ? "flex-1" : "departing-intro"}`}
+      inert={!intro} aria-hidden={!intro || undefined}
+      onAnimationEnd={event => {
+        if (!intro && event.target === event.currentTarget) setDepartingRequester(undefined);
+      }}>
+      <RequestIntro
+        state={!intro ? "ready" : loading ? "verifying" : expired ? "expired" : failed || !incoming ? "invalid" : unsupported ? "unsupported" : "ready"}
+        rp={intro ? incoming?.label : departingRequester}
+        reason={unsupported}
+        returnUrl={incoming?.returnUrl}
+        pending={opening || !intro ? openProgress : undefined}
+        onStart={() => void start()}
+        onCancel={cancel}
+      />
+    </div>}
   </div>;
 }
