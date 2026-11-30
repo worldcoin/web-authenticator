@@ -165,22 +165,28 @@ test.each([
     if (choice === "Accept") {
       expect(post).toHaveBeenCalledTimes(1);
       const [url, options] = post.mock.calls[0]!;
-      expect(url).toBe(ENVIRONMENTS.staging.posthogCaptureUrl);
+      expect(url).toBe(ENVIRONMENTS.staging.posthogBatchUrl);
       expect(options).toMatchObject({ method: "POST", credentials: "omit", referrerPolicy: "no-referrer" });
       const payload = JSON.parse(String(options?.body));
+      const id = payload.batch[0].distinct_id;
       expect(payload).toEqual({
         api_key: "phc_test",
-        event: "presence_check_initiated",
-        distinct_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
-        timestamp: expect.any(String),
-        properties: {
-          rp_id: f.incoming.proof.rp_id,
-          source: "web_authenticator",
-          environment: "staging",
-          $session_id: payload.distinct_id,
-          drop_session_and_geo: true,
-          $process_person_profile: false,
-        },
+        batch: [{
+          event: "presence_check_initiated",
+          uuid: expect.stringMatching(/^[0-9a-f-]{36}$/),
+          distinct_id: expect.stringMatching(/^[0-9a-f-]{36}$/),
+          timestamp: expect.any(String),
+          properties: {
+            rp_id: f.incoming.proof.rp_id,
+            source: "web_authenticator",
+            environment: "staging",
+            partner_analytics: true,
+            partner_session_id: id,
+            $session_id: id,
+            drop_session_and_geo: true,
+            $process_person_profile: false,
+          },
+        }],
       });
       expect(warn).toHaveBeenCalledWith("analytics_capture_failed", { event: "presence_check_initiated", reason: "http_error", status: 503 });
     }
@@ -211,7 +217,7 @@ test.each(["granted", "denied"] as const)("Presence Check reports a single RP fu
     f.issue();
     return "completed";
   }));
-  const events = () => post.mock.calls.map(([, options]) => JSON.parse(String(options?.body)));
+  const events = () => post.mock.calls.map(([, options]) => JSON.parse(String(options?.body)).batch[0]);
   const names = () => events().map(payload => payload.event);
   const throughEnrollment = [
     "presence_check_initiated",
@@ -238,9 +244,10 @@ test.each(["granted", "denied"] as const)("Presence Check reports a single RP fu
       const payloads = events();
       const id = payloads[0].distinct_id;
       expect(id).toMatch(/^[0-9a-f-]{36}$/);
+      expect(new Set(payloads.map(payload => payload.uuid)).size).toBe(payloads.length);
       for (const payload of payloads) {
         expect(payload.distinct_id).toBe(id);
-        expect(payload.properties).toMatchObject({ rp_id: f.incoming.proof.rp_id, $session_id: id });
+        expect(payload.properties).toMatchObject({ rp_id: f.incoming.proof.rp_id, partner_session_id: id, $session_id: id });
       }
       expect(payloads[1].properties).toMatchObject({ stage: "tee_checks", reason: "quality_rejected" });
       expect(payloads[2].properties).toMatchObject({ stage: "tee_checks", reason: "challenge_rejected" });

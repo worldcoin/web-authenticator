@@ -24,24 +24,27 @@ export async function captureAnalyticsEvent<Event extends AnalyticsEventName>(
     const environment = currentProtocolEnvironment();
     // The proxy uses the session ID to apply the same scheduling delay to related events.
     const id = session.distinctId ??= crypto.randomUUID();
-    const response = await fetch(ENVIRONMENTS[environment].posthogCaptureUrl, {
+    const batchEvent = {
+      event,
+      uuid: crypto.randomUUID(),
+      distinct_id: id,
+      timestamp: new Date().toISOString(),
+      properties: {
+        ...parsed.data,
+        source: "web_authenticator",
+        environment,
+        partner_analytics: true,
+        partner_session_id: id,
+        $session_id: id,
+        drop_session_and_geo: true,
+        // TODO: Have app-backend-rest preserve this flag when forwarding these events.
+        $process_person_profile: false,
+      },
+    };
+    const response = await fetch(ENVIRONMENTS[environment].posthogBatchUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        api_key: token,
-        event,
-        distinct_id: id,
-        timestamp: new Date().toISOString(),
-        properties: {
-          ...parsed.data,
-          source: "web_authenticator",
-          environment,
-          $session_id: id,
-          drop_session_and_geo: true,
-          // TODO: Have app-backend-rest preserve this flag when forwarding these events.
-          $process_person_profile: false,
-        },
-      }),
+      body: JSON.stringify({ api_key: token, batch: [batchEvent] }),
       credentials: "omit",
       referrerPolicy: "no-referrer",
       redirect: "error",
