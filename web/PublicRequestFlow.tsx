@@ -166,7 +166,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
             return await run(video, signal, update);
           } catch (error) {
             if (!signal.aborted && !controller.signal.aborted && error instanceof PoseGuardRejectedError) {
-              analytics.capture("presence_check_failed", { ...rp, stage: "tee_checks", reason: error.reason });
+              analytics.capture("presence_check_failed", { ...rp, reason: error.reason });
             }
             throw error;
           }

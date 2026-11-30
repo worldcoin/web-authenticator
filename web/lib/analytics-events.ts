@@ -10,7 +10,6 @@ export const AnalyticsEvents = {
   presence_check_initiated: rpEvent,
   /** The TEE rejected one capture attempt. */
   presence_check_failed: rpEvent.extend({
-    stage: z.literal("tee_checks"),
     /** Quality rejections can come from the center frame or a challenge frame. */
     reason: z.enum(["quality_rejected", "challenge_rejected", "poseguard_rejected"]),
   }),

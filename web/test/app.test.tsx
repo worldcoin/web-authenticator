@@ -249,8 +249,9 @@ test.each(["granted", "denied"] as const)("Presence Check reports a single RP fu
         expect(payload.distinct_id).toBe(id);
         expect(payload.properties).toMatchObject({ rp_id: f.incoming.proof.rp_id, partner_session_id: id, $session_id: id });
       }
-      expect(payloads[1].properties).toMatchObject({ stage: "tee_checks", reason: "quality_rejected" });
-      expect(payloads[2].properties).toMatchObject({ stage: "tee_checks", reason: "challenge_rejected" });
+      expect(payloads[1].properties).toMatchObject({ reason: "quality_rejected" });
+      expect(payloads[1].properties).not.toHaveProperty("stage");
+      expect(payloads[2].properties).toMatchObject({ reason: "challenge_rejected" });
     }
   } finally {
     enrollment.mockRestore();
