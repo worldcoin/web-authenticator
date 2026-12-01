@@ -447,7 +447,7 @@ test("standalone creation opens a passkey wallet, enrolls a Selfie Check and sho
   } }} consent={decidedConsent} />);
   try {
     expect((await view.findByRole("button", { name: "Sign in with passkey" }) as HTMLButtonElement).disabled).toBe(false);
-    expect(view.queryByRole("button", { name: /Link an authenticator/ })).toBeNull();
+    expect((view.getByRole("button", { name: /Link an authenticator/ }) as HTMLButtonElement).disabled).toBe(true);
     fireEvent.click(view.getByRole("button", { name: "Create a new World ID" }));
     expect(await view.findByText("0 credentials in your authenticator.")).toBeTruthy();
     expect(mode).toBe("create");
@@ -572,10 +572,8 @@ for (const mode of ["create", "open"] as const) {
     try {
       const action = mode === "open" ? "Sign in with passkey" : "Create a new World ID";
       const unavailable = mode === "open" ? "Create a new World ID" : "Sign in with passkey";
-      const start = await view.findByRole("button", { name: action });
-      if (mode === "open") expect(view.queryByRole("button", { name: unavailable })).toBeNull();
-      else expect(view.getByRole("button", { name: unavailable })).toBeTruthy();
-      fireEvent.click(start);
+      expect((await view.findByRole("button", { name: unavailable }) as HTMLButtonElement).disabled).toBe(mode === "open");
+      fireEvent.click(view.getByRole("button", { name: action }));
       expect(view.getByRole("status").textContent).toContain(mode === "open" ? "Use your passkey" : "Create your passkey");
       expect(view.queryByRole("button", { name: action })).toBeNull();
       expect(view.queryByRole("button", { name: unavailable })).toBeNull();
@@ -607,7 +605,7 @@ test("failed creation restores actions and offers sign-in when a passkey was sav
     expect(window.location.pathname).toBe("/");
     expect(view.queryByRole("status")).toBeNull();
     expect((view.getByRole("button", { name: "Sign in with passkey" }) as HTMLButtonElement).disabled).toBe(false);
-    expect(view.queryByRole("button", { name: "Create a new World ID" })).toBeNull();
+    expect((view.getByRole("button", { name: "Create a new World ID" }) as HTMLButtonElement).disabled).toBe(true);
   } finally { localStorage.clear(); }
 });
 

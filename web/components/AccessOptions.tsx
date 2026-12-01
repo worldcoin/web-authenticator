@@ -13,7 +13,8 @@ export function AccessOptions({ saved, progress, onOpen }: {
       <span>{progress}</span>
     </div> : <div className="mt-8 grid gap-2">
       <Button buttonStyle="primary48" className="w-full" onClick={() => void onOpen("open")}>Sign in with passkey</Button>
-      {!saved && <Button buttonStyle="tertiary48" className="w-full" onClick={() => void onOpen("create")}>Create a new World ID</Button>}
+      <Button buttonStyle="tertiary48" className="w-full" disabled={saved} onClick={() => void onOpen("create")}>Create a new World ID</Button>
+      <Button buttonStyle="tertiary48" className="w-full" disabled>Link an authenticator (coming soon)</Button>
     </div>}
   </div>;
 }
