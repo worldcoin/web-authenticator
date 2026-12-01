@@ -117,15 +117,15 @@ test("a first visit sees the consent screen before the home page, and the choice
   const view = render(<AuthenticatorAppV1 services={f.services} consent={consent} />);
   expect(await view.findByRole("heading", { name: "Help improve World ID" })).toBeTruthy();
   expect(view.getByText(/Never photos, face data, or account identifiers/)).toBeTruthy();
-  expect(view.queryByRole("heading", { name: "Your World ID, in this browser." })).toBeNull();
+  expect(view.queryByRole("heading", { name: "Sign in to World ID" })).toBeNull();
   expect(view.queryByRole("switch", { name: "Dev mode" })).toBeNull();
   fireEvent.click(view.getByRole("button", { name: "Accept" }));
-  expect(await view.findByRole("heading", { name: "Your World ID, in this browser." })).toBeTruthy();
+  expect(await view.findByRole("heading", { name: "Sign in to World ID" })).toBeTruthy();
   expect(saved).toEqual(["granted"]);
   fireEvent.click(view.getByRole("button", { name: "Menu" }));
   fireEvent.click(view.getByRole("button", { name: "Cookie settings" }));
   fireEvent.click(await view.findByRole("button", { name: "Decline" }));
-  expect(await view.findByRole("heading", { name: "Your World ID, in this browser." })).toBeTruthy();
+  expect(await view.findByRole("heading", { name: "Sign in to World ID" })).toBeTruthy();
   expect(saved).toEqual(["granted", "denied"]);
 });
 
@@ -447,8 +447,7 @@ test("standalone creation opens a passkey wallet, enrolls a Selfie Check and sho
   } }} consent={decidedConsent} />);
   try {
     expect((await view.findByRole("button", { name: "Sign in with passkey" }) as HTMLButtonElement).disabled).toBe(false);
-    expect((view.getByRole("button", { name: /Link an authenticator/ }) as HTMLButtonElement).disabled).toBe(true);
-    fireEvent.click(view.getByRole("button", { name: "Create a new World ID" }));
+    fireEvent.click(view.getByRole("button", { name: "Create a World ID" }));
     expect(await view.findByText("0 credentials in your authenticator.")).toBeTruthy();
     expect(mode).toBe("create");
     expect(view.getByRole("heading", { name: "Credentials" })).toBeTruthy();
@@ -530,7 +529,7 @@ test("saved access requires explicit sign-in and shows credentials without start
     const open = f.services.open;
     f.services.open = async () => { opened++; return open(); };
     const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
-    expect(await view.findByRole("heading", { name: "Your World ID, in this browser." })).toBeTruthy();
+    expect(await view.findByRole("heading", { name: "Sign in to World ID" })).toBeTruthy();
     expect(opened).toBe(0);
     fireEvent.click(view.getByRole("button", { name: "Sign in with passkey" }));
     expect(await view.findByText("0 credentials in your authenticator.")).toBeTruthy();
@@ -570,14 +569,13 @@ for (const mode of ["create", "open"] as const) {
       return new Promise<WalletKit>(resolve => { finishOpen = resolve; });
     } }} consent={decidedConsent} />);
     try {
-      const action = mode === "open" ? "Sign in with passkey" : "Create a new World ID";
-      const unavailable = mode === "open" ? "Create a new World ID" : "Sign in with passkey";
+      const action = mode === "open" ? "Sign in with passkey" : "Create a World ID";
+      const unavailable = mode === "open" ? "Create a World ID" : "Sign in with passkey";
       expect((await view.findByRole("button", { name: unavailable }) as HTMLButtonElement).disabled).toBe(mode === "open");
       fireEvent.click(view.getByRole("button", { name: action }));
       expect(view.getByRole("status").textContent).toContain(mode === "open" ? "Use your passkey" : "Create your passkey");
       expect(view.queryByRole("button", { name: action })).toBeNull();
       expect(view.queryByRole("button", { name: unavailable })).toBeNull();
-      expect(view.queryByRole("button", { name: /Link an authenticator/ })).toBeNull();
       act(() => reportProgress("internal registration progress"));
       expect(view.getByRole("status").textContent).toBe("Opening your authenticator…");
       await act(async () => { finishOpen(wallet); });
@@ -600,12 +598,12 @@ test("failed creation restores actions and offers sign-in when a passkey was sav
     throw new Error("registration unavailable");
   } }} consent={decidedConsent} />);
   try {
-    fireEvent.click(await view.findByRole("button", { name: "Create a new World ID" }));
+    fireEvent.click(await view.findByRole("button", { name: "Create a World ID" }));
     expect(await view.findByRole("alert")).toBeTruthy();
     expect(window.location.pathname).toBe("/");
     expect(view.queryByRole("status")).toBeNull();
     expect((view.getByRole("button", { name: "Sign in with passkey" }) as HTMLButtonElement).disabled).toBe(false);
-    expect((view.getByRole("button", { name: "Create a new World ID" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((view.getByRole("button", { name: "Create a World ID" }) as HTMLButtonElement).disabled).toBe(true);
   } finally { localStorage.clear(); }
 });
 
@@ -623,7 +621,7 @@ for (const [cause, expected] of [
     const f = await fixture(11);
     const view = render(<AuthenticatorAppV1 services={{ ...f.services, open: async () => { throw cause; } }} consent={decidedConsent} />);
     try {
-      fireEvent.click(await view.findByRole("button", { name: "Create a new World ID" }));
+      fireEvent.click(await view.findByRole("button", { name: "Create a World ID" }));
       expect((await view.findByRole("alert")).textContent).toBe(expected);
       expect(view.queryByText("private worker error")).toBeNull();
     } finally { localStorage.clear(); }

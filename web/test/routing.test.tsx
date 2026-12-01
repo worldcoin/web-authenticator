@@ -20,14 +20,14 @@ test("the root path opens the authenticator and does not read request links", as
   window.history.replaceState(null, "", `/?t=wld&i=${requestId}&k=a2V5`);
   const loaded: string[] = [];
   const view = app(async source => { loaded.push(source); return null; });
-  expect(await view.findByRole("heading", { name: "Your World ID, in this browser." })).toBeTruthy();
+  expect(await view.findByRole("heading", { name: "Sign in to World ID" })).toBeTruthy();
   expect(loaded).toEqual([]);
 });
 
 test("/authenticator opens directly", async () => {
   window.history.replaceState(null, "", "/authenticator");
   const view = app();
-  expect(await view.findByRole("heading", { name: "Your World ID, in this browser." })).toBeTruthy();
+  expect(await view.findByRole("heading", { name: "Sign in to World ID" })).toBeTruthy();
 });
 
 test("/verify without a request is invalid rather than the landing page", async () => {

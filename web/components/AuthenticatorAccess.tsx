@@ -4,7 +4,6 @@ import { createPoseGuardEnrollment, holdingBusy, selfieIssuer, type RunPoseGuard
 import { hasSavedWallet, type WalletOpenMode } from "../lib/wallet-session";
 import { WalletTakenOverError, walletOpenErrorMessage } from "../lib/wallet-errors";
 import type { CredentialMetadata, WalletKit } from "../lib/walletkit";
-import { Icon } from "../design/Icon";
 import { AccessOptions } from "./AccessOptions";
 import { CredentialsPanel } from "./CredentialsPanel";
 
@@ -98,9 +97,6 @@ export function AuthenticatorAccess({ onOpen, onSignedIn }: {
   </Suspense>;
 
   return <article className="flex min-h-full flex-col p-6 text-foreground-primary min-[600px]:p-10">
-    <div className="flex items-center gap-2 text-l3">
-      <Icon icon="human-emblem" variant="solid" className="size-5 text-accent-blue" />World ID
-    </div>
     {records
       ? <CredentialsPanel records={records} onSetUpSelfieCheck={selfieIssuer() ? setUpSelfieCheck : undefined} onLock={lock} />
       : <AccessOptions saved={saved} progress={progress} onOpen={startAccess} />}
