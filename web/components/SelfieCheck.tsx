@@ -6,6 +6,7 @@ import { CameraLoading } from "./CameraLoading";
 import { CaptureProgressRing } from "./CaptureProgressRing";
 import { ProcessingStatus, type EndAction } from "./ProcessingStatus";
 import { PoseGuidance } from "./PoseGuidance";
+import PoseGuardDiagnostics from "./PoseGuardDiagnostics";
 import { bumperGap, PoseTargetIndicator } from "./PoseTargetIndicator";
 import { logCaptureFailure } from "../lib/flow-logging";
 import { actions, completionTitle } from "./styles";
@@ -139,5 +140,6 @@ export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onR
           : <Button buttonStyle="secondary48" className="max-w-45 flex-1" onClick={restart}>Check status</Button>}
       </div>}
     </div>}
+    {import.meta.env.DEV && <PoseGuardDiagnostics />}
   </section>;
 }
