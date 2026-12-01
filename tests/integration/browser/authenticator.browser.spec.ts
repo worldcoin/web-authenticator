@@ -41,7 +41,14 @@ if (!("bun" in process.versions)) {
       await page.screenshot({ path: `test-results/screenshots/${info.project.name}-saved-access-${viewport.width}.png`, fullPage: true });
       await menu.focus();
       await menu.press("Enter");
-      await expect(page.getByRole("link", { name: "Privacy" })).toBeVisible();
+      const links = page.getByRole("navigation", { name: "World links" }).getByRole("link");
+      await expect(links).toHaveText(["World ID", "World App", "Mini Apps", "Build with World ID", "Privacy"]);
+      for (const link of await links.all()) {
+        await expect(link).toHaveAttribute("target", "_blank");
+        await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+        await expect(link).toHaveAccessibleDescription("Opens in a new tab");
+        await expect(link.locator('[data-icon="arrow-up-right"]')).toBeVisible();
+      }
       await page.screenshot({ path: `test-results/screenshots/${info.project.name}-menu-${viewport.width}.png`, fullPage: true });
       // macOS WebKit uses Option-Tab to include links in keyboard navigation.
       await page.keyboard.press(browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab");
