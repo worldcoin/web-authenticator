@@ -447,11 +447,11 @@ test("standalone creation opens a passkey wallet, enrolls a Selfie Check and sho
   } }} consent={decidedConsent} />);
   try {
     expect((await view.findByRole("button", { name: "Sign in with passkey" }) as HTMLButtonElement).disabled).toBe(false);
-    expect((view.getByRole("button", { name: /Link an authenticator/ }) as HTMLButtonElement).disabled).toBe(true);
+    expect(view.queryByRole("button", { name: /Link an authenticator/ })).toBeNull();
     fireEvent.click(view.getByRole("button", { name: "Create a new World ID" }));
     expect(await view.findByText("0 credentials in your authenticator.")).toBeTruthy();
     expect(mode).toBe("create");
-    expect(view.getByText("Verify with a selfie")).toBeTruthy();
+    expect(view.getByRole("heading", { name: "Credentials" })).toBeTruthy();
     fireEvent.click(view.getByRole("button", { name: "Set up Proof of Presence" }));
     expect(await view.findByRole("heading", { name: "Processing liveness" })).toBeTruthy();
     expect(enrollment.mock.calls[0]!.slice(0, 2)).toEqual([f.wallet, poseGuard.selfieIssuer("staging")!]);
@@ -468,7 +468,7 @@ test("standalone creation opens a passkey wallet, enrolls a Selfie Check and sho
     // The end screen returns in place: the wallet stays open and lists the new credential.
     fireEvent.click(view.getByRole("button", { name: "Return to authenticator" }));
     expect(await view.findByText("1 credential in your authenticator.")).toBeTruthy();
-    expect(view.getByRole("listitem").textContent).toBe("Proof of PresenceActive");
+    expect(view.getByRole("listitem").textContent).toBe("Proof of Presence");
     expect(view.queryByRole("button", { name: "Set up Proof of Presence" })).toBeNull();
     expect(view.queryByRole("region", { name: "Selfie capture" })).toBeNull();
     expect(f.calls.terminated).toBe(0);
@@ -515,7 +515,7 @@ test("an environment without a Selfie Check issuer does not offer setup", async 
     const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
     fireEvent.click(await view.findByRole("button", { name: "Sign in with passkey" }));
     expect(await view.findByText("0 credentials in your authenticator.")).toBeTruthy();
-    expect(view.getByText("Not available yet")).toBeTruthy();
+    expect(view.getByText("No credentials")).toBeTruthy();
     expect(view.queryByRole("button", { name: "Set up Proof of Presence" })).toBeNull();
   } finally { issuer.mockRestore(); localStorage.clear(); }
 });
@@ -572,8 +572,10 @@ for (const mode of ["create", "open"] as const) {
     try {
       const action = mode === "open" ? "Sign in with passkey" : "Create a new World ID";
       const unavailable = mode === "open" ? "Create a new World ID" : "Sign in with passkey";
-      expect((await view.findByRole("button", { name: unavailable }) as HTMLButtonElement).disabled).toBe(mode === "open");
-      fireEvent.click(view.getByRole("button", { name: action }));
+      const start = await view.findByRole("button", { name: action });
+      if (mode === "open") expect(view.queryByRole("button", { name: unavailable })).toBeNull();
+      else expect(view.getByRole("button", { name: unavailable })).toBeTruthy();
+      fireEvent.click(start);
       expect(view.getByRole("status").textContent).toContain(mode === "open" ? "Use your passkey" : "Create your passkey");
       expect(view.queryByRole("button", { name: action })).toBeNull();
       expect(view.queryByRole("button", { name: unavailable })).toBeNull();
@@ -605,7 +607,7 @@ test("failed creation restores actions and offers sign-in when a passkey was sav
     expect(window.location.pathname).toBe("/");
     expect(view.queryByRole("status")).toBeNull();
     expect((view.getByRole("button", { name: "Sign in with passkey" }) as HTMLButtonElement).disabled).toBe(false);
-    expect((view.getByRole("button", { name: "Create a new World ID" }) as HTMLButtonElement).disabled).toBe(true);
+    expect(view.queryByRole("button", { name: "Create a new World ID" })).toBeNull();
   } finally { localStorage.clear(); }
 });
 
