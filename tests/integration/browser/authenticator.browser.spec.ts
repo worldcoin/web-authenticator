@@ -37,7 +37,8 @@ if (!("bun" in process.versions)) {
       const menu = page.getByRole("button", { name: "Menu" });
       const position = await menu.boundingBox();
       expect(position).not.toBeNull();
-      expect(position!.y).toBeGreaterThan(viewport.height - 80);
+      if (viewport.width < 600) expect(position!.y).toBeLessThan(80);
+      else expect(position!.y).toBeGreaterThan(viewport.height - 80);
       await page.screenshot({ path: `test-results/screenshots/${info.project.name}-saved-access-${viewport.width}.png`, fullPage: true });
       await menu.focus();
       await menu.press("Enter");

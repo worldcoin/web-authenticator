@@ -25,11 +25,12 @@ export function WorldMenu({ onCookieSettings }: { onCookieSettings?: () => void 
     document.addEventListener("keydown", escape);
     return () => { document.removeEventListener("pointerdown", dismiss); document.removeEventListener("keydown", escape); };
   }, [open]);
-  return <div ref={menu} className="fixed right-[max(16px,env(safe-area-inset-right))] bottom-[max(16px,env(safe-area-inset-bottom))] z-30">
-      <button ref={trigger} type="button" aria-label="Menu" aria-expanded={open} aria-controls={open ? "world-menu" : undefined} className={`${iconButtonStyle("tertiary40")} shadow-[0_4px_16px_color-mix(in_srgb,var(--color-foreground-primary)_12%,transparent)]`} onClick={() => setOpen(value => !value)}>
+  // Phones pin screen actions to the bottom edge, so the menu sits top-right there and bottom-right beside the desktop card.
+  return <div ref={menu} className="fixed top-[max(10px,env(safe-area-inset-top))] right-[max(24px,env(safe-area-inset-right))] z-30 min-[600px]:top-auto min-[600px]:right-[max(16px,env(safe-area-inset-right))] min-[600px]:bottom-[max(16px,env(safe-area-inset-bottom))]">
+      <button ref={trigger} type="button" aria-label="Menu" aria-expanded={open} aria-controls={open ? "world-menu" : undefined} className={`${iconButtonStyle("tertiary40")} min-[600px]:shadow-[0_4px_16px_color-mix(in_srgb,var(--color-foreground-primary)_12%,transparent)]`} onClick={() => setOpen(value => !value)}>
         <Icon icon="ellipsis" />
       </button>
-      {open && <nav id="world-menu" aria-label="World links" className="absolute right-0 bottom-13 w-56 rounded-xl border border-stroke-secondary bg-background-primary p-2 shadow-[0_12px_32px_color-mix(in_srgb,var(--color-foreground-primary)_18%,transparent)]">
+      {open && <nav id="world-menu" aria-label="World links" className="absolute top-13 right-0 w-56 min-[600px]:top-auto min-[600px]:bottom-13 rounded-xl border border-stroke-secondary bg-background-primary p-2 shadow-[0_12px_32px_color-mix(in_srgb,var(--color-foreground-primary)_18%,transparent)]">
         <span id="world-menu-new-tab" hidden>Opens in a new tab</span>
         {externalLinks.map(({ label, href }) => <a key={href} className={`${menuItem} flex items-center justify-between gap-3`}
           onClick={() => setOpen(false)} href={href} target="_blank" rel="noopener noreferrer" aria-describedby="world-menu-new-tab">
