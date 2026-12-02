@@ -1,35 +1,51 @@
 import { Button } from "../design/Button";
 import { Icon } from "../design/Icon";
 import type { CredentialMetadata } from "../lib/walletkit";
+import { screenTitle } from "./styles";
 
+/** Signed in: the sign-in screen's emblem and title, now solid, over the wallet's credentials. */
 export function CredentialsPanel({ records, onSetUpSelfieCheck, onLock }: {
   records: CredentialMetadata[];
   onSetUpSelfieCheck?: () => void;
   onLock: () => void;
 }) {
   const hasSelfie = records.some(record => record.issuerSchemaId === 11n && !record.isExpired);
-  return <div className="flex flex-1 flex-col pt-6">
-    <div className="relative flex items-center gap-3 overflow-hidden py-3">
-      <span aria-hidden="true" className="pointer-events-none absolute inset-0 opacity-40 [background:repeating-radial-gradient(circle_at_16%_128%,color-mix(in_srgb,var(--color-accent-blue)_13%,transparent)_0_1px,transparent_1px_7px)]" />
-      <Icon icon="human-emblem" variant="solid" className="relative size-13 text-accent-blue" />
-      <div className="relative"><h1 className="text-l1">Your authenticator</h1><p className="text-b3 text-foreground-secondary">Browser passkey</p></div>
-      <span className="ml-auto text-b3 text-status-success">Active</span>
+  const canSetUp = onSetUpSelfieCheck && !hasSelfie;
+  return <div className="flex flex-1 flex-col gap-10 pt-6">
+    {/* Same size and spacing as the signed-out emblem, so only its fill and the title change. */}
+    <div className="flex flex-col items-center gap-6 text-center">
+      <Icon icon="human-emblem" variant="solid" className="size-16 text-accent-blue" />
+      <h1 className={screenTitle}>Your World ID</h1>
     </div>
-    <div className="flex justify-between border-b border-stroke-secondary pt-4 pb-2"><h2 className="text-l3">Credentials</h2><span className="text-b3 text-foreground-secondary">{records.length} saved</span></div>
-    <p className="sr-only">{records.length} credential{records.length === 1 ? "" : "s"} in your authenticator.</p>
-    <ul>{records.map(record => <li key={record.credentialId.toString()} className="flex items-center gap-3 border-b border-stroke-secondary py-4">
-      <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-full border border-stroke-secondary text-accent-blue"><Icon icon="card-credential" /></span>
-      <span className="flex-1 text-b1">{record.issuerSchemaId === 11n ? "Proof of Presence" : record.issuerSchemaId === 1n ? "Orb" : record.issuerSchemaId === 128n ? "Faux" : "Credential"}</span>
-      <span className={`text-b3 ${record.isExpired ? "text-foreground-secondary" : "text-status-success"}`}>{record.isExpired ? "Expired" : "Active"}</span>
-    </li>)}</ul>
-    {!hasSelfie && <><div className="flex justify-between border-b border-stroke-secondary pt-6 pb-2"><h2 className="text-l3">Add to this World ID</h2></div>
-      <div className="flex items-center gap-3 border-b border-stroke-secondary py-4">
-        <span aria-hidden="true" className="grid size-11 shrink-0 place-items-center rounded-full border border-dashed border-stroke-secondary text-foreground-secondary"><Icon icon="plus" /></span>
-        <div className="flex-1"><p className="text-b1">Proof of Presence</p><p className="text-b3 text-foreground-secondary">{onSetUpSelfieCheck ? "Verify with a selfie" : "Not available yet"}</p></div>
-        {onSetUpSelfieCheck && <Button buttonStyle="tertiary40" onClick={onSetUpSelfieCheck}>Set up Proof of Presence</Button>}
-      </div>
-    </>}
-    {/* The negative margin lines the ghost button's label up with the content edge. */}
-    <div className="mt-auto pt-6"><Button buttonStyle="ghost40" className="-ml-5" onClick={onLock}>Lock authenticator</Button></div>
+    <section aria-labelledby="credentials-heading" className="flex flex-col gap-3">
+      <h2 id="credentials-heading" className="px-1 text-s1">Credentials</h2>
+      <p className="sr-only">{records.length} credential{records.length === 1 ? "" : "s"} in your authenticator.</p>
+      {records.length > 0 && <ul className="grid gap-2">
+        {records.map(record => <li key={record.credentialId.toString()} className="flex min-h-14 items-center gap-3 rounded-2xl bg-background-secondary px-4 py-3">
+          <Icon icon={record.issuerSchemaId === 11n ? "presence-emblem" : "card-credential"} className="text-accent-blue" />
+          <span className="flex-1 text-b1">{credentialName(record.issuerSchemaId)}</span>
+          {record.isExpired
+            ? <span className="text-b3 text-foreground-secondary">Expired</span>
+            : <Icon icon="check" label="Active" className="size-5 text-accent-blue" />}
+        </li>)}
+      </ul>}
+      {canSetUp && <div className="flex flex-col items-start gap-4 rounded-[20px] bg-background-secondary p-5">
+        <Icon icon="presence-emblem" className="size-8 text-accent-blue" />
+        <div className="flex flex-col gap-1.5">
+          <h3 className="text-s1">Proof of Presence</h3>
+          <p className="text-b2">Show apps you’re a real person, without sharing who you are.</p>
+        </div>
+        <Button buttonStyle="primary40" aria-label="Set up Proof of Presence" onClick={onSetUpSelfieCheck}>Set up</Button>
+      </div>}
+      {records.length === 0 && !canSetUp && <p className="px-1 text-b2 text-foreground-secondary">No credentials</p>}
+    </section>
+    <Button buttonStyle="tertiary48" className="mt-auto w-full" onClick={onLock}>Lock authenticator</Button>
   </div>;
+}
+
+function credentialName(issuerSchemaId: bigint): string {
+  if (issuerSchemaId === 11n) return "Proof of Presence";
+  if (issuerSchemaId === 1n) return "Orb";
+  if (issuerSchemaId === 128n) return "Faux";
+  return "Credential";
 }

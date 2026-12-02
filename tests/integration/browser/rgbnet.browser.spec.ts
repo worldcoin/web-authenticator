@@ -9,7 +9,7 @@ if (!("bun" in process.versions)) {
       if (/\/models\/|pose\.worker-|ort-wasm-/.test(new URL(request.url()).pathname)) modelRequests.push(request.url());
     });
     await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Your World ID, in this browser." })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Sign in to World ID" })).toBeVisible();
     await expect(page.getByRole("switch", { name: "Dev mode" })).toHaveCount(0);
     await expect(page.locator("video")).toHaveCount(0);
     expect(modelRequests).toEqual([]);

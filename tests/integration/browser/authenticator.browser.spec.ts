@@ -11,9 +11,9 @@ if (!("bun" in process.versions)) {
     const external: string[] = [];
     page.on("request", request => { if (!request.url().startsWith("http://127.0.0.1:4194")) external.push(request.url()); });
     await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Your World ID, in this browser." })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Sign in to World ID" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Sign in with passkey" })).toBeEnabled();
-    await expect(page.getByRole("button", { name: "Create a new World ID" })).toBeEnabled();
+    await expect(page.getByRole("button", { name: "Create a World ID" })).toBeEnabled();
     await expect(page.locator("body")).not.toContainText("Zoom");
     expect(external).toEqual([]);
     // Only the analytics consent choice is stored before a passkey is saved.
@@ -33,15 +33,23 @@ if (!("bun" in process.versions)) {
     for (const viewport of [{ width: 320, height: 568 }, { width: 393, height: 852 }, { width: 1280, height: 900 }]) {
       await page.setViewportSize(viewport);
       await page.goto("/");
-      await expect(page.getByRole("heading", { name: "Your World ID, in this browser." })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Sign in to World ID" })).toBeVisible();
       const menu = page.getByRole("button", { name: "Menu" });
       const position = await menu.boundingBox();
       expect(position).not.toBeNull();
-      expect(position!.y).toBeGreaterThan(viewport.height - 80);
+      if (viewport.width < 600) expect(position!.y).toBeLessThan(80);
+      else expect(position!.y).toBeGreaterThan(viewport.height - 80);
       await page.screenshot({ path: `test-results/screenshots/${info.project.name}-saved-access-${viewport.width}.png`, fullPage: true });
       await menu.focus();
       await menu.press("Enter");
-      await expect(page.getByRole("link", { name: "Privacy" })).toBeVisible();
+      const links = page.getByRole("navigation", { name: "World links" }).getByRole("link");
+      await expect(links).toHaveText(["World ID", "World App", "Mini Apps", "Build with World ID", "Privacy"]);
+      for (const link of await links.all()) {
+        await expect(link).toHaveAttribute("target", "_blank");
+        await expect(link).toHaveAttribute("rel", "noopener noreferrer");
+        await expect(link).toHaveAccessibleDescription("Opens in a new tab");
+        await expect(link.locator('[data-icon="arrow-up-right"]')).toBeVisible();
+      }
       await page.screenshot({ path: `test-results/screenshots/${info.project.name}-menu-${viewport.width}.png`, fullPage: true });
       // macOS WebKit uses Option-Tab to include links in keyboard navigation.
       await page.keyboard.press(browserName === "webkit" && process.platform === "darwin" ? "Alt+Tab" : "Tab");
@@ -67,15 +75,15 @@ if (!("bun" in process.versions)) {
       };
     });
     await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Your World ID, in this browser." })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Create a new World ID" })).toBeEnabled();
+    await expect(page.getByRole("heading", { name: "Sign in to World ID" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Create a World ID" })).toBeEnabled();
     await expect(page.locator("video")).toHaveCount(0);
     await expect(page.getByRole("button", { name: "Sign in with passkey" })).toBeEnabled();
     expect(cameraCalls).toBe(0);
     expect(new URL(page.url()).pathname).toBe("/");
     // The server serves the app on this path, so a reload keeps the screen.
     await page.reload();
-    await expect(page.getByRole("heading", { name: "Your World ID, in this browser." })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Sign in to World ID" })).toBeVisible();
   });
 
   test("creating a World ID shows progress while the passkey request is pending", async ({ page }) => {
@@ -96,13 +104,12 @@ if (!("bun" in process.versions)) {
     const signIn = page.getByRole("button", { name: "Sign in with passkey" });
     await expect(signIn).toBeEnabled();
     await expect(signIn).toHaveCSS("background-color", "rgb(31, 31, 31)");
-    await page.getByRole("button", { name: "Create a new World ID" }).click();
+    await page.getByRole("button", { name: "Create a World ID" }).click();
     await expect(page.locator("html")).toHaveAttribute("data-passkey-requested", "true");
     await expect(page.getByRole("status")).toContainText("Create your passkey to continue.");
     await page.screenshot({ path: "test-results/screenshots/passkey-progress.png" });
     await expect(signIn).toHaveCount(0);
-    await expect(page.getByRole("button", { name: "Create a new World ID" })).toHaveCount(0);
-    await expect(page.getByRole("button", { name: /Link an authenticator/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Create a World ID" })).toHaveCount(0);
   });
 
   test("signed request link names the verified RP and sends an encrypted rejection on cancel", async ({ page }, info) => {
@@ -161,7 +168,7 @@ if (!("bun" in process.versions)) {
       await page.addInitScript({ content: axe.source });
       await page.goto("/");
       await expect(page.getByRole("heading", { name: "Help improve World ID" })).toBeVisible();
-      await expect(page.getByRole("heading", { name: "Your World ID, in this browser." })).toHaveCount(0);
+      await expect(page.getByRole("heading", { name: "Sign in to World ID" })).toHaveCount(0);
       const violations = await page.evaluate(async () => {
         const runtime = (window as typeof window & { axe: { run(): Promise<{ violations: unknown[] }> } }).axe;
         return (await runtime.run()).violations;
@@ -169,11 +176,11 @@ if (!("bun" in process.versions)) {
       expect(violations).toEqual([]);
       await page.screenshot({ path: `test-results/screenshots/${info.project.name}-consent.png`, fullPage: true });
       await page.getByRole("button", { name: "Accept" }).click();
-      await expect(page.getByRole("heading", { name: "Your World ID, in this browser." })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Sign in to World ID" })).toBeVisible();
       expect(JSON.parse(await page.evaluate(() => localStorage.getItem("wid_consent") ?? "null"))).toMatchObject({ choice: "granted", version: "v1" });
       expect(await context.cookies()).toEqual([]);
       await page.reload();
-      await expect(page.getByRole("heading", { name: "Your World ID, in this browser." })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Sign in to World ID" })).toBeVisible();
       await expect(page.getByRole("heading", { name: "Help improve World ID" })).toHaveCount(0);
     });
 
@@ -197,7 +204,7 @@ if (!("bun" in process.versions)) {
   test("built app passes automated accessibility checks", async ({ page }) => {
     await page.addInitScript({ content: axe.source });
     await page.goto("/");
-    await expect(page.getByRole("heading", { name: "Your World ID, in this browser." })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Sign in to World ID" })).toBeVisible();
     const violations = await page.evaluate(async () => {
       const runtime = (window as typeof window & { axe: { run(): Promise<{ violations: unknown[] }> } }).axe;
       return (await runtime.run()).violations;

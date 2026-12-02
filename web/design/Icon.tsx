@@ -1,4 +1,5 @@
 import arrowUpRegular from "@worldcoin/nucleus/icons/arrow-up-regular.svg?raw";
+import arrowUpRightRegular from "@worldcoin/nucleus/icons/arrow-up-right-regular.svg?raw";
 import cardCredentialRegular from "@worldcoin/nucleus/icons/card-credential-regular.svg?raw";
 import cardCredentialSolid from "@worldcoin/nucleus/icons/card-credential-solid.svg?raw";
 import checkRegular from "@worldcoin/nucleus/icons/check-regular.svg?raw";
@@ -16,6 +17,7 @@ import xmarkRegular from "@worldcoin/nucleus/icons/xmark-regular.svg?raw";
 
 const markup = {
   "arrow-up": { regular: arrowUpRegular },
+  "arrow-up-right": { regular: arrowUpRightRegular },
   "card-credential": { regular: cardCredentialRegular, solid: cardCredentialSolid },
   check: { regular: checkRegular },
   ellipsis: { regular: ellipsisRegular },
