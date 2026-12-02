@@ -1,46 +1,26 @@
-import { expect, spyOn, test } from "bun:test";
-import { startWalletRegionSelection } from "../lib/wallet-region";
+import { expect, test } from "bun:test";
+import { walletRegionForTimeZone } from "../lib/wallet-region";
 
-test("the first healthy indexer chooses the region and cancels the other probes", async () => {
-  const fetch = spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(new Response(null, { status: 503 }))
-    .mockResolvedValueOnce(new Response(null, { status: 200 }))
-    .mockReturnValueOnce(new Promise<Response>(() => {}));
-  try {
-    const region = startWalletRegionSelection("staging", new AbortController().signal);
-    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
-      "https://indexer.us.id-infra.worldcoin.dev/health",
-      "https://indexer.eu.id-infra.worldcoin.dev/health",
-      "https://indexer.ap.id-infra.worldcoin.dev/health",
-    ]);
-    const signal = fetch.mock.calls[2][1]!.signal!;
-    await new Promise<void>(resolve => signal.addEventListener("abort", () => resolve(), { once: true }));
-    expect(region()).toBe("eu");
-  } finally {
-    fetch.mockRestore();
-  }
+test.each([
+  ["America/Los_Angeles", -480, "us"],
+  ["America/New_York", -300, "us"],
+  ["America/Sao_Paulo", -180, "us"],
+  ["Pacific/Honolulu", -600, "us"],
+  ["Atlantic/Azores", -60, "eu"],
+  ["Europe/London", 0, "eu"],
+  ["Europe/Berlin", 60, "eu"],
+  ["Africa/Lagos", 60, "eu"],
+  ["Asia/Dubai", 240, "eu"],
+  ["Asia/Kabul", 270, "eu"],
+  ["Asia/Karachi", 300, "ap"],
+  ["Asia/Kolkata", 330, "ap"],
+  ["Asia/Singapore", 480, "ap"],
+  ["Australia/Sydney", 600, "ap"],
+  ["Pacific/Auckland", 720, "ap"],
+] as const)("%s (UTC%+d minutes) uses the %s indexer", (timeZone, minutesEastOfUtc, region) => {
+  expect(walletRegionForTimeZone(timeZone, minutesEastOfUtc)).toBe(region);
 });
 
-test("wallet activation immediately keeps the US default if no probe is ready", async () => {
-  const late = Promise.withResolvers<Response>();
-  const unavailable = new Response(null, { status: 503 });
-  const fetch = spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(unavailable)
-    .mockReturnValueOnce(late.promise)
-    .mockResolvedValueOnce(unavailable);
-  try {
-    const region = startWalletRegionSelection("production", new AbortController().signal);
-    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
-      "https://indexer.us.id-infra.world.org/health",
-      "https://indexer.eu.id-infra.world.org/health",
-      "https://indexer.ap.id-infra.world.org/health",
-    ]);
-    expect(region()).toBe("us");
-    expect(fetch.mock.calls.every(([, init]) => init?.signal?.aborted)).toBe(true);
-    late.resolve(new Response(null, { status: 200 }));
-    await Bun.sleep(0);
-    expect(region()).toBe("us");
-  } finally {
-    fetch.mockRestore();
-  }
+test.each(["UTC", "Etc/UTC", "Etc/GMT+5", undefined])("an uninformative time zone (%s) keeps the US default", timeZone => {
+  expect(walletRegionForTimeZone(timeZone, 0)).toBe("us");
 });

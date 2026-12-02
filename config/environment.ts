@@ -25,7 +25,7 @@ export interface EnvironmentConfig {
   readonly poseGuardDiagnostics: boolean;
 }
 
-export function indexerOrigin(environment: ProtocolEnvironment, region: WalletRegion): string {
+function indexerOrigin(environment: ProtocolEnvironment, region: WalletRegion): string {
   const domain = environment === "staging" ? "worldcoin.dev" : "world.org";
   return `https://indexer.${region}.id-infra.${domain}`;
 }

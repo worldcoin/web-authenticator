@@ -86,8 +86,8 @@ export class WalletKit {
 		let authenticator: Authenticator | undefined
 		try {
 			authenticator = await this.openAuthenticator(seed, artifacts).catch(error => {
-				// Region selection only sees the indexer's database health; the account lookup also
-				// reads the chain through that region's RPC. Retry a regional failure once in the US default.
+				// The region is a guess from the device time zone. If that region's indexer cannot answer
+				// the account lookup, retry once in the US default.
 				if (this.region === 'us' || !isNetworkError(error)) throw error
 				logIndexerRegionFallback(this.region)
 				this.region = 'us'

@@ -1,32 +1,18 @@
-import { indexerOrigin, WALLET_REGIONS, type ProtocolEnvironment, type WalletRegion } from "../../config/environment";
+import type { WalletRegion } from "../../config/environment";
 
-const HEALTH_TIMEOUT_MS = 1_000;
+/**
+ * The region nearest this device, from its time zone. Reading it needs no permission, and a
+ * wrong guess only costs latency: a failed regional account lookup retries in the US default.
+ */
+export function deviceWalletRegion(): WalletRegion {
+  return walletRegionForTimeZone(Intl.DateTimeFormat().resolvedOptions().timeZone, -new Date().getTimezoneOffset());
+}
 
-/** Probe while the passkey and worker initialize. Reading the region never waits for a probe. */
-export function startWalletRegionSelection(environment: ProtocolEnvironment, signal: AbortSignal): () => WalletRegion {
-  const probes = new AbortController();
-  const probeSignal = AbortSignal.any([signal, probes.signal, AbortSignal.timeout(HEALTH_TIMEOUT_MS)]);
-  let region: WalletRegion = "us";
-
-  void Promise.any(WALLET_REGIONS.map(async candidate => {
-    const response = await fetch(`${indexerOrigin(environment, candidate)}/health`, {
-      signal: probeSignal,
-      cache: "no-store",
-      credentials: "omit",
-      redirect: "error",
-    });
-    if (!response.ok) throw new Error(`Indexer ${candidate} health check returned ${response.status}`);
-    return candidate;
-  })).then(
-    selected => {
-      if (!probeSignal.aborted) region = selected;
-      probes.abort();
-    },
-    () => probes.abort(), // If none are healthy, keep the US default.
-  );
-
-  return () => {
-    probes.abort();
-    return region;
-  };
+export function walletRegionForTimeZone(timeZone: string | undefined, minutesEastOfUtc: number): WalletRegion {
+  // Privacy modes report UTC, which says nothing about where the device is.
+  if (!timeZone || timeZone === "UTC" || timeZone.startsWith("Etc/")) return "us";
+  // The Americas (UTC−3 and west) → US; Europe, Africa and the Middle East → EU; South Asia eastward → AP.
+  if (minutesEastOfUtc <= -180) return "us";
+  if (minutesEastOfUtc < 300) return "eu";
+  return "ap";
 }

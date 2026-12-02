@@ -1,9 +1,9 @@
-import { afterAll, beforeAll, expect, spyOn, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { openAuthenticator, openPasskeyWallet, PRF_INPUT_LABEL } from "../lib/wallet-session";
 
 beforeAll(() => {
-  GlobalRegistrator.register({ url: "http://localhost/" });
+  GlobalRegistrator.register({ url: "https://localhost/" });
   Object.defineProperty(window, "isSecureContext", { configurable: true, value: true });
   Object.defineProperty(globalThis, "PublicKeyCredential", { configurable: true, value: class {} });
   Object.defineProperty(navigator, "locks", { configurable: true, value: { request: async (_name: string, _options: unknown, callback: (lock: object) => unknown) => callback({}), query: async () => ({ held: heldLocks }) } });
@@ -18,12 +18,7 @@ test("explicit access mode cannot create or replace a saved authenticator", asyn
     get: async (options: CredentialRequestOptions) => { requested = options; throw new DOMException("Cancelled", "NotAllowedError"); },
     create: async () => { throw new Error("Sign-in must not create a passkey"); },
   } });
-  const health = spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 503 }));
-  try {
-    await expect(openAuthenticator(signal, () => {}, "open")).rejects.toThrow("Cancelled");
-  } finally {
-    health.mockRestore();
-  }
+  await expect(openAuthenticator(signal, () => {}, "open")).rejects.toThrow("Cancelled");
   expect(requested?.publicKey?.allowCredentials).toBeUndefined();
   localStorage.setItem("world-id-wallet-v1", '{"version":1,"credentialId":"ab"}');
   await expect(openAuthenticator(signal, () => {}, "create")).rejects.toThrow("already exists");
