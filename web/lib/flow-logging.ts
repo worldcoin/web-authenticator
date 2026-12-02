@@ -33,6 +33,15 @@ export function logRpLookupFailure(error: unknown, environment: string) {
 	})
 }
 
+/** A regional indexer failed the account lookup, so the wallet retried it in the US default. */
+export function logIndexerRegionFallback(failedRegion: string) {
+	console.warn('indexer_region_fallback', {
+		dependency: 'world_id_indexer',
+		failed_region: failedRegion,
+		fallback_region: 'us',
+	})
+}
+
 // Never log arguments, results, or raw dependency errors: they can contain secrets.
 export async function logFlowStep<T>(step: string, operation: () => Promise<T>): Promise<T> {
 	const started = performance.now()
