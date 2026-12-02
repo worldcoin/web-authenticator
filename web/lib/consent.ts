@@ -49,8 +49,10 @@ export function createConsentClient(storage = () => window.localStorage, gpc = g
     current,
     read: async () => current(),
     save: async choice => {
-      if (choice === "denied") deleteTelemetrySeeds(storage);
       storage().setItem(CONSENT_KEY, JSON.stringify({ choice, version: CONSENT_VERSION, at: now() } satisfies StoredConsent));
+      // The denial is stored before the seeds are deleted: a tab that writes a seed in between sees
+      // it on its recheck, and a seed written later still meets this delete or the next read.
+      if (choice === "denied") deleteTelemetrySeeds(storage);
       return choice;
     },
   };

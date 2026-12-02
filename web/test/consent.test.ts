@@ -57,6 +57,10 @@ test("telemetry seeds are deleted when consent is denied, unset or expired, and 
   expect(await createConsentClient(() => granted.storage, () => false, () => now).read()).toBe("granted");
   expect(granted.items.get(TELEMETRY_SEEDS_KEY)).toBe(seeds);
 
+  const gpcDenied = memoryStorage({ [TELEMETRY_SEEDS_KEY]: seeds });
+  expect(await createConsentClient(() => gpcDenied.storage, () => true, () => now).read()).toBe("denied");
+  expect(gpcDenied.items.has(TELEMETRY_SEEDS_KEY)).toBe(false);
+
   for (const consent of [
     { choice: "denied", version: "v1", at: now },
     { choice: "granted", version: "v1", at: now - 181 * DAY_MS },
@@ -75,9 +79,9 @@ test("telemetry seeds are deleted when consent is denied, unset or expired, and 
   expect(items.has(TELEMETRY_SEEDS_KEY)).toBe(false);
 });
 
-test("a denial that cannot delete telemetry seeds is not saved", async () => {
+test("a denial is saved even when the telemetry seeds cannot be deleted, and the save reports it", async () => {
   const { items, storage } = memoryStorage();
   storage.removeItem = () => { throw new DOMException("blocked", "SecurityError"); };
   await expect(createConsentClient(() => storage, () => false).save("denied")).rejects.toThrow("blocked");
-  expect(items.has(CONSENT_KEY)).toBe(false);
+  expect(JSON.parse(items.get(CONSENT_KEY)!).choice).toBe("denied");
 });
