@@ -23,6 +23,10 @@ test("production never points at a staging service", () => {
   }
 });
 
+test("production never builds in the PoseGuard capture diagnostics", () => {
+  expect(ENVIRONMENTS.production.poseGuardDiagnostics).toBe(false);
+});
+
 test("staging and production share no protocol service", () => {
   const production = new Set(urls("production"));
   for (const url of urls("staging")) expect({ url, shared: production.has(url) }).toEqual({ url, shared: false });

@@ -30,7 +30,7 @@ export interface PoseFrame {
   release(): void;
 }
 
-/** Watches a capture as it runs; the dev-only diagnostics panel is the only implementation. */
+/** Watches a capture as it runs; the diagnostics panel is the only implementation. */
 export interface PoseGuardCaptureObserver {
   started(targets: readonly EngineTarget[]): void;
   gated(step: number, gate: PoseGate): void;

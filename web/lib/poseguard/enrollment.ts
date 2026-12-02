@@ -218,7 +218,7 @@ async function capturePoseGuard(
     throw error;
   });
   let images: PoseGuardImages | undefined;
-  const diagnostics = import.meta.env.DEV ? recordCaptureAttempt() : undefined;
+  const diagnostics = import.meta.env.POSEGUARD_DIAGNOSTICS ? recordCaptureAttempt() : undefined;
   const enrollmentSignal = AbortSignal.any([signal, AbortSignal.timeout(180_000)]);
   try {
     update({ phase: "checking", title: "Getting ready", hint: "", progress: 0, cameraReady: true });

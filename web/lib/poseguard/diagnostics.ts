@@ -3,7 +3,7 @@ import type { CapturedPoseFrame, PoseGuardCaptureObserver } from "./capture";
 import { enginePose, engineChecks, type EngineCheck, type EnginePose, type EngineTarget } from "./engine-checks";
 import type { PoseGate, PoseObservation } from "./types";
 
-// Dev-only: callers create a recorder only under import.meta.env.DEV, so production keeps no images.
+// Callers create a recorder only under import.meta.env.POSEGUARD_DIAGNOSTICS, so production keeps no images.
 
 const KEPT_ATTEMPTS = 3;
 
