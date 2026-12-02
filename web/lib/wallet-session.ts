@@ -1,4 +1,5 @@
 import { logFlowStep } from './flow-logging';
+import type { WalletRegion } from "../../config/environment";
 import { currentProtocolEnvironment } from './environment';
 import { parseLegacyProfile } from './legacy-profile';
 import { derivePasskeySecrets, AUTHENTICATOR_SALT, STORAGE_SALT } from './legacy-passkey-secrets';
@@ -12,6 +13,7 @@ import { prfBytes } from "./prf-result";
 import { isSharedRpId, rpIdForNewPasskey } from "./passkey-rp";
 import { WalletBusyElsewhereError, WalletOpenError, WalletRegistrationError, WalletStorageBusyError } from "./wallet-errors";
 import { claimWallet, walletBusyElsewhere, type WalletTenure } from "./tab-handoff";
+import { startWalletRegionSelection } from "./wallet-region";
 
 const PROFILE_KEY = "world-id-wallet-v1";
 const DISPLACED_RETRY_MS = 2_000;
@@ -105,8 +107,8 @@ export async function openRequestWallet(signal: AbortSignal, progress: (message:
   let account!: AccountWallet;
   // Keep the existing lock and seed ownership until activation settles, without
   // blocking camera startup or copying the seed into a second lifetime.
-  const operation = openWithPasskey(AbortSignal.any([signal, controller.signal]), async (session, seed, credentialId, deadline, registerIfMissing) => {
-    account = new AccountWallet(session.client, session.store, currentProtocolEnvironment(), "us", session.tenure);
+  const operation = openWithPasskey(AbortSignal.any([signal, controller.signal]), async (session, seed, credentialId, deadline, registerIfMissing, region) => {
+    account = new AccountWallet(session.client, session.store, currentProtocolEnvironment(), region, session.tenure);
     resolveOpened({
       ready,
       takenOver: session.tenure.lost,
@@ -133,15 +135,15 @@ export async function openRequestWallet(signal: AbortSignal, progress: (message:
  */
 export async function openAuthenticator(signal: AbortSignal, progress: (message: string) => void, mode: WalletOpenMode = "either"): Promise<AccountWallet> {
   let account: AccountWallet | undefined;
-  await openWithPasskey(signal, async (session, seed, credentialId, deadline, registerIfMissing) => {
-    account = new AccountWallet(session.client, session.store, currentProtocolEnvironment(), "us", session.tenure);
+  await openWithPasskey(signal, async (session, seed, credentialId, deadline, registerIfMissing, region) => {
+    account = new AccountWallet(session.client, session.store, currentProtocolEnvironment(), region, session.tenure);
     await openOrRegisterAuthenticator(account, seed, credentialId, deadline, progress, registerIfMissing);
   }, mode);
   if (!account) throw new WalletOpenError("The authenticator could not be opened.");
   return account;
 }
 
-type Activate = (session: WalletSession, seed: Uint8Array, credentialId: string, signal: AbortSignal, registerIfMissing: boolean) => Promise<void>;
+type Activate = (session: WalletSession, seed: Uint8Array, credentialId: string, signal: AbortSignal, registerIfMissing: boolean, region: WalletRegion) => Promise<void>;
 
 async function openWithPasskey(signal: AbortSignal, activate?: Activate, mode: WalletOpenMode = "either"): Promise<WalletSession> {
   if (!window.isSecureContext || typeof PublicKeyCredential === "undefined") {
@@ -189,6 +191,7 @@ async function openWalletUnderLock(signal: AbortSignal, activate?: Activate, mod
       saveRegistrationState(legacy.credentialId, legacy.registration);
     }
   }
+  const selectRegion = activate && startWalletRegionSelection(currentProtocolEnvironment(), signal);
   let createdCredential: PublicKeyCredential | undefined;
   const discovering = profile === undefined && mode === "open";
   if (profile === undefined && !discovering) {
@@ -285,7 +288,9 @@ async function openWalletUnderLock(signal: AbortSignal, activate?: Activate, mod
     }
     signal.throwIfAborted();
     opening.signal.throwIfAborted();
-    if (activate) await abortable(activate({ client, store, tenure: claimed }, keys.seed, selectedProfile.credentialId, opening.signal, !discovering), opening.signal);
+    if (activate && selectRegion) {
+      await abortable(activate({ client, store, tenure: claimed }, keys.seed, selectedProfile.credentialId, opening.signal, !discovering, selectRegion()), opening.signal);
+    }
     // Only retain a discovered profile after its account has actually opened.
     if (discovering) window.localStorage.setItem(PROFILE_KEY, JSON.stringify(selectedProfile));
     return { client, store, tenure: claimed };

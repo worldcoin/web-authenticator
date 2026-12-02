@@ -1,4 +1,6 @@
 export type ProtocolEnvironment = "staging" | "production";
+export const WALLET_REGIONS = ["us", "eu", "ap"] as const;
+export type WalletRegion = typeof WALLET_REGIONS[number];
 
 /** A reviewed `worldcoin/tee-apps` selfie-enrollment client release policy. */
 export interface SelfieEnrollmentPolicy {
@@ -23,8 +25,14 @@ export interface EnvironmentConfig {
   readonly poseGuardDiagnostics: boolean;
 }
 
-const oprfNodes = (domain: string) =>
-  [0, 1, 2, 3, 4].flatMap(node => [`https://node${node}.us.${domain}`, `wss://node${node}.us.${domain}`]);
+export function indexerOrigin(environment: ProtocolEnvironment, region: WalletRegion): string {
+  const domain = environment === "staging" ? "worldcoin.dev" : "world.org";
+  return `https://indexer.${region}.id-infra.${domain}`;
+}
+
+// WalletKit opens WebSockets to the OPRF nodes in the browser.
+const oprfNodes = (domain: string) => WALLET_REGIONS.flatMap(region =>
+  [0, 1, 2, 3, 4].map(node => `wss://node${node}.${region}.${domain}`));
 
 /** World Chain (chain 480) JSON-RPC; both environments' RP registries are deployed there. */
 export const WORLD_CHAIN_RPC_URL = "https://worldchain-mainnet.g.alchemy.com/public";
@@ -51,7 +59,7 @@ export const ENVIRONMENTS: Readonly<Record<ProtocolEnvironment, EnvironmentConfi
     signupServiceOrigin: "https://app.stage.face.worldcoin.org",
     connectSrc: Object.freeze([
       "https://gateway.id-infra.worldcoin.dev",
-      "https://indexer.us.id-infra.worldcoin.dev",
+      ...WALLET_REGIONS.map(region => indexerOrigin("staging", region)),
       ...oprfNodes("staging.world.oprf.taceo.network"),
     ]),
     selfieEnrollment: {
@@ -70,7 +78,7 @@ export const ENVIRONMENTS: Readonly<Record<ProtocolEnvironment, EnvironmentConfi
     signupServiceOrigin: "https://app.face.worldcoin.org",
     connectSrc: Object.freeze([
       "https://gateway.id-infra.world.org",
-      "https://indexer.us.id-infra.world.org",
+      ...WALLET_REGIONS.map(region => indexerOrigin("production", region)),
       ...oprfNodes("world.oprf.taceo.network"),
     ]),
     // Off until worldcoin/tee-apps publishes a production client release policy.

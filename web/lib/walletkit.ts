@@ -1,4 +1,5 @@
 import { isCanonicalSubject } from './enrollment-contract'
+import type { WalletRegion } from "../../config/environment";
 import type { PoseGuardCapture } from "./poseguard/types";
 import type { WalletTenure } from "./tab-handoff";
 import {
@@ -16,7 +17,7 @@ export interface InitializeOptions extends WorkerOptions {
 	databaseKey: Uint8Array
 	storageId: string
 	environment: 'staging' | 'production'
-	region: 'us' | 'eu' | 'ap'
+	region: WalletRegion
 }
 
 const nowSeconds = () => BigInt(Math.floor(Date.now() / 1000))
