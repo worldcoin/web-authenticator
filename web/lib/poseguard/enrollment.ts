@@ -71,6 +71,8 @@ export function holdingBusy(
   return async (video, signal, update) => {
     settle();
     release ??= await holdBusy();
+    // Read in `finally` if `hasUnresolvedSubmission()` throws in `catch`; the rule misses that path.
+    // eslint-disable-next-line no-useless-assignment
     let keep = false;
     try {
       const outcome = await enroll(video, signal, update);
