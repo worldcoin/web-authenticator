@@ -32,25 +32,37 @@ export interface TelemetrySeeds {
 
 type Random = (bytes: Uint8Array<ArrayBuffer>) => Uint8Array<ArrayBuffer>;
 type Curve = typeof import("@noble/curves/secp256k1").secp256k1;
+/** Runs `create` exclusively across this origin's tabs. */
+export type SeedLock = <T>(create: () => T) => Promise<T>;
+
+const SEEDS_LOCK = "world-id-telemetry-seeds-v1";
+
+// Tabs see each other's localStorage writes asynchronously, so two tabs creating the first seed at
+// once could each keep a different one. Browsers without Web Locks run unserialized.
+const browserLock: SeedLock = create =>
+  navigator.locks === undefined ? Promise.resolve(create()) : navigator.locks.request(SEEDS_LOCK, () => create());
 
 // Storage is resolved per call: reading `window.localStorage` itself throws when storage is blocked.
 export function createTelemetrySeeds(
   consent: Pick<LocalConsentClient, "current">,
   storage = () => window.localStorage,
   random: Random = bytes => crypto.getRandomValues(bytes),
+  lock: SeedLock = browserLock,
 ): TelemetrySeeds {
   return {
     faceDebugReportId: async () => {
       try {
         if (consent.current() !== "granted") return undefined;
         const curve = await loadCurve();
-        // Consent can change while the curve loads. Check it again with no await before the write,
-        // so a denial in this tab always runs before or after the whole get-or-create.
-        if (consent.current() !== "granted") return undefined;
-        const seed = getOrCreateSeed(curve, storage(), FACE_ISSUER_SCHEMA_ID, random);
-        // Another tab can deny between that check and the write; reading any other state deletes the seed.
-        if (consent.current() !== "granted") return undefined;
-        return publicKeyHex(curve, seed);
+        const seed = await lock(() => {
+          // Consent can change while the curve loads or the lock is pending. Check it again with no
+          // await before the write, so a denial in this tab runs before or after the whole get-or-create.
+          if (consent.current() !== "granted") return undefined;
+          const created = getOrCreateSeed(curve, storage(), FACE_ISSUER_SCHEMA_ID, random);
+          // Another tab can deny between that check and the write; reading any other state deletes the seed.
+          return consent.current() === "granted" ? created : undefined;
+        });
+        return seed === undefined ? undefined : publicKeyHex(curve, seed);
       } catch (error) {
         // eslint-disable-next-line no-console -- Only the failure class; the seed never leaves storage.
         console.warn("telemetry_seed_unavailable", { reason: error instanceof Error ? error.name : "unknown" });

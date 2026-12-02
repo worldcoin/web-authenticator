@@ -75,6 +75,22 @@ test("consent denied in another tab right after the seed is written removes it",
   expect(items.has(TELEMETRY_SEEDS_KEY)).toBe(false);
 });
 
+test("the seed is read and created inside the cross-tab lock", async () => {
+  const { items, storage } = memoryStorage();
+  const consent = { current: (): ConsentState => "granted" };
+  const pending: (() => void)[] = [];
+  const lock = <T,>(create: () => T) => new Promise<T>(resolve => pending.push(() => resolve(create())));
+  const first = createTelemetrySeeds(consent, () => storage, bytes => bytes.fill(1), lock).faceDebugReportId();
+  const second = createTelemetrySeeds(consent, () => storage, bytes => bytes.fill(2), lock).faceDebugReportId();
+  await new Promise(resolve => setTimeout(resolve, 0));
+  expect(items.size).toBe(0);
+  for (const grant of pending.splice(0)) grant();
+  const [a, b] = await Promise.all([first, second]);
+  expect(a).toBeDefined();
+  expect(b).toBe(a);
+  expect(JSON.parse(items.get(TELEMETRY_SEEDS_KEY)!).debugReport[11]).toBe("01".repeat(32));
+});
+
 test("granted consent creates the Selfie Check seed once and reuses it", async () => {
   const { items, storage } = memoryStorage();
   const { client, draws } = seeds("granted", storage);
