@@ -1,5 +1,9 @@
+import { deleteTelemetrySeeds } from "./telemetry-seeds";
+
 // Analytics consent is kept in this browser's localStorage and never sent to the server.
 // The stored value holds the choice, the policy version and when it was made, never an identifier.
+// Telemetry seeds may exist only while consent is granted, so reading or saving any other state
+// deletes them.
 export type ConsentState = "granted" | "denied" | "unset";
 export type ConsentChoice = Exclude<ConsentState, "unset">;
 
@@ -32,8 +36,13 @@ const globalPrivacyControl = () => (navigator as Navigator & { globalPrivacyCont
 export function createConsentClient(storage = () => window.localStorage, gpc = globalPrivacyControl, now = Date.now): ConsentClient {
   return {
     // Global Privacy Control is an opt-out signal: without an explicit choice it means denied.
-    read: async () => parse(storage().getItem(CONSENT_KEY), now()) ?? (gpc() ? "denied" : "unset"),
+    read: async () => {
+      const state = parse(storage().getItem(CONSENT_KEY), now()) ?? (gpc() ? "denied" : "unset");
+      if (state !== "granted") deleteTelemetrySeeds(storage);
+      return state;
+    },
     save: async choice => {
+      if (choice === "denied") deleteTelemetrySeeds(storage);
       storage().setItem(CONSENT_KEY, JSON.stringify({ choice, version: CONSENT_VERSION, at: now() } satisfies StoredConsent));
       return choice;
     },
