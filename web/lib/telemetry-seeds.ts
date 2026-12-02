@@ -1,4 +1,4 @@
-import type { ConsentClient } from "./consent";
+import type { LocalConsentClient } from "./consent";
 
 // Telemetry seeds are random per-browser secrets, one per credential type, keyed by issuer schema
 // id. A debug report is filed under the seed's compressed secp256k1 public key, so reports from one
@@ -35,18 +35,22 @@ type Curve = typeof import("@noble/curves/secp256k1").secp256k1;
 
 // Storage is resolved per call: reading `window.localStorage` itself throws when storage is blocked.
 export function createTelemetrySeeds(
-  consent: Pick<ConsentClient, "read">,
+  consent: Pick<LocalConsentClient, "current">,
   storage = () => window.localStorage,
   random: Random = bytes => crypto.getRandomValues(bytes),
 ): TelemetrySeeds {
   return {
     faceDebugReportId: async () => {
       try {
-        if (await consent.read() !== "granted") return undefined;
+        if (consent.current() !== "granted") return undefined;
         const curve = await loadCurve();
-        // Consent can be withdrawn while the curve loads; the seed is written right after this read.
-        if (await consent.read() !== "granted") return undefined;
-        return publicKeyHex(curve, getOrCreateSeed(curve, storage(), FACE_ISSUER_SCHEMA_ID, random));
+        // Consent can change while the curve loads. Check it again with no await before the write,
+        // so a denial in this tab always runs before or after the whole get-or-create.
+        if (consent.current() !== "granted") return undefined;
+        const seed = getOrCreateSeed(curve, storage(), FACE_ISSUER_SCHEMA_ID, random);
+        // Another tab can deny between that check and the write; reading any other state deletes the seed.
+        if (consent.current() !== "granted") return undefined;
+        return publicKeyHex(curve, seed);
       } catch (error) {
         // eslint-disable-next-line no-console -- Only the failure class; the seed never leaves storage.
         console.warn("telemetry_seed_unavailable", { reason: error instanceof Error ? error.name : "unknown" });

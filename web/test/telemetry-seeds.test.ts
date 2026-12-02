@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, spyOn, test } from "bun:test";
-import type { ConsentState } from "../lib/consent";
+import { CONSENT_KEY, CONSENT_VERSION, createConsentClient, type ConsentState } from "../lib/consent";
 import { createTelemetrySeeds, debugReportId, deleteTelemetrySeeds, TELEMETRY_SEEDS_KEY } from "../lib/telemetry-seeds";
 
 const SEED_ONE = "00".repeat(31) + "01";
@@ -26,7 +26,7 @@ function memoryStorage(initial: Record<string, string> = {}) {
 
 function seeds(state: ConsentState, storage: Storage, seed = SEED_TWO) {
   let draws = 0;
-  const client = createTelemetrySeeds({ read: async () => state }, () => storage, bytes => {
+  const client = createTelemetrySeeds({ current: () => state }, () => storage, bytes => {
     draws++;
     bytes.set(Uint8Array.from(seed.match(/../g)!, byte => parseInt(byte, 16)));
     return bytes;
@@ -51,12 +51,28 @@ test("without granted consent no seed is read or created", async () => {
   }
 });
 
-test("consent withdrawn while the id is being prepared creates no seed", async () => {
+test("consent denied while the id is being prepared leaves no seed", async () => {
   const { items, storage } = memoryStorage();
-  const states: ConsentState[] = ["granted", "denied"];
-  const client = createTelemetrySeeds({ read: async () => states.shift() ?? "denied" }, () => storage);
-  expect(await client.faceDebugReportId()).toBeUndefined();
-  expect(items.size).toBe(0);
+  const consent = createConsentClient(() => storage, () => false);
+  await consent.save("granted");
+  const pending = createTelemetrySeeds(consent, () => storage).faceDebugReportId();
+  await consent.save("denied");
+  expect(await pending).toBeUndefined();
+  expect(items.has(TELEMETRY_SEEDS_KEY)).toBe(false);
+});
+
+test("consent denied in another tab right after the seed is written removes it", async () => {
+  const { items, storage } = memoryStorage();
+  const consent = createConsentClient(() => storage, () => false);
+  await consent.save("granted");
+  const setItem = storage.setItem;
+  storage.setItem = (key, value) => {
+    setItem(key, value);
+    // The other tab's denial lands between this tab's consent check and its next read.
+    if (key === TELEMETRY_SEEDS_KEY) setItem(CONSENT_KEY, JSON.stringify({ choice: "denied", version: CONSENT_VERSION, at: Date.now() }));
+  };
+  expect(await createTelemetrySeeds(consent, () => storage).faceDebugReportId()).toBeUndefined();
+  expect(items.has(TELEMETRY_SEEDS_KEY)).toBe(false);
 });
 
 test("granted consent creates the Selfie Check seed once and reuses it", async () => {
@@ -95,8 +111,8 @@ test("unreadable or unknown-version content is replaced", async () => {
 
 test("blocked storage or unreadable consent gives no id instead of failing", async () => {
   const blocked = () => { throw new DOMException("blocked", "SecurityError"); };
-  expect(await createTelemetrySeeds({ read: async () => "granted" }, blocked).faceDebugReportId()).toBeUndefined();
-  expect(await createTelemetrySeeds({ read: async () => { throw new DOMException("blocked", "SecurityError"); } }).faceDebugReportId()).toBeUndefined();
+  expect(await createTelemetrySeeds({ current: () => "granted" }, blocked).faceDebugReportId()).toBeUndefined();
+  expect(await createTelemetrySeeds({ current: () => { throw new DOMException("blocked", "SecurityError"); } }).faceDebugReportId()).toBeUndefined();
 
   const { items, storage } = memoryStorage();
   storage.setItem = blocked;

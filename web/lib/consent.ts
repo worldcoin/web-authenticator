@@ -12,6 +12,11 @@ export interface ConsentClient {
   save(choice: ConsentChoice): Promise<ConsentState>;
 }
 
+/** The browser-storage client also reads synchronously, so a caller can act on the state without yielding first. */
+export interface LocalConsentClient extends ConsentClient {
+  current(): ConsentState;
+}
+
 // Bump when the consent text materially changes; older choices then read as unset.
 export const CONSENT_VERSION = "v1";
 export const CONSENT_KEY = "wid_consent";
@@ -33,14 +38,16 @@ function parse(raw: string | null, now: number): ConsentChoice | undefined {
 const globalPrivacyControl = () => (navigator as Navigator & { globalPrivacyControl?: boolean }).globalPrivacyControl === true;
 
 // Storage is resolved per call: reading `window.localStorage` itself throws when storage is blocked.
-export function createConsentClient(storage = () => window.localStorage, gpc = globalPrivacyControl, now = Date.now): ConsentClient {
-  return {
+export function createConsentClient(storage = () => window.localStorage, gpc = globalPrivacyControl, now = Date.now): LocalConsentClient {
+  const current = (): ConsentState => {
     // Global Privacy Control is an opt-out signal: without an explicit choice it means denied.
-    read: async () => {
-      const state = parse(storage().getItem(CONSENT_KEY), now()) ?? (gpc() ? "denied" : "unset");
-      if (state !== "granted") deleteTelemetrySeeds(storage);
-      return state;
-    },
+    const state = parse(storage().getItem(CONSENT_KEY), now()) ?? (gpc() ? "denied" : "unset");
+    if (state !== "granted") deleteTelemetrySeeds(storage);
+    return state;
+  };
+  return {
+    current,
+    read: async () => current(),
     save: async choice => {
       if (choice === "denied") deleteTelemetrySeeds(storage);
       storage().setItem(CONSENT_KEY, JSON.stringify({ choice, version: CONSENT_VERSION, at: now() } satisfies StoredConsent));
