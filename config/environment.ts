@@ -19,6 +19,8 @@ export interface EnvironmentConfig {
   readonly connectSrc: readonly string[];
   /** Attested selfie-enrollment TEE policy, or null while extraction is off for this environment. */
   readonly selfieEnrollment: SelfieEnrollmentPolicy | null;
+  /** Builds in the PoseGuard capture diagnostics panel, which keeps the captured face images in browser memory. */
+  readonly poseGuardDiagnostics: boolean;
 }
 
 const oprfNodes = (domain: string) =>
@@ -60,6 +62,7 @@ export const ENVIRONMENTS: Readonly<Record<ProtocolEnvironment, EnvironmentConfi
         pcr2: "8d16d33334c16c603540085e85d5e14c079cc5488bc7c80876762cf2f231c375a1ac641a1e5ab8f22fe964fd73386a67",
       }],
     },
+    poseGuardDiagnostics: true,
   }),
   production: Object.freeze({
     appOrigin: "https://web.world.org",
@@ -72,6 +75,7 @@ export const ENVIRONMENTS: Readonly<Record<ProtocolEnvironment, EnvironmentConfi
     ]),
     // Off until worldcoin/tee-apps publishes a production client release policy.
     selfieEnrollment: null,
+    poseGuardDiagnostics: false,
   }),
 });
 

@@ -6,7 +6,7 @@ import {
   type DiagnosticAttempt, type DiagnosticStep,
 } from "../lib/poseguard/diagnostics";
 
-/** Dev-only PoseGuard capture diagnostics: what each step captured and sent, and where the attempt failed. */
+/** Staging-only PoseGuard capture diagnostics: what each step captured and sent, and where the attempt failed. */
 export default function PoseGuardDiagnostics() {
   const attempts = useSyncExternalStore(subscribeDiagnostics, diagnosticAttempts);
   const [open, setOpen] = useState(false);
@@ -23,7 +23,7 @@ export default function PoseGuardDiagnostics() {
     {open && <aside aria-label="PoseGuard diagnostics" data-testid="poseguard-diagnostics"
       className="fixed inset-y-0 right-0 z-[60] w-[min(440px,100vw)] overflow-y-auto border-l border-[#d0d0d0] bg-white p-3 font-mono text-[11px] leading-[1.4] text-[#1f1f1f] shadow-xl">
       <header className="mb-2 flex flex-wrap items-center gap-2">
-        <strong className="text-[12px]">PoseGuard debug (dev only)</strong>
+        <strong className="text-[12px]">PoseGuard debug (staging only)</strong>
         {attempts.length > 1 && <select className="border border-[#d0d0d0] px-1" value={attempt?.id} onChange={event => setSelected(Number(event.target.value))} aria-label="Attempt">
           {attempts.map(value => <option key={value.id} value={value.id}>#{value.id} {value.startedAt.slice(11, 19)} {outcomeLabel(value)}</option>)}
         </select>}

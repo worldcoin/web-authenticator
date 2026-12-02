@@ -140,6 +140,6 @@ export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onR
           : <Button buttonStyle="secondary48" className="max-w-45 flex-1" onClick={restart}>Check status</Button>}
       </div>}
     </div>}
-    {import.meta.env.DEV && <PoseGuardDiagnostics />}
+    {import.meta.env.POSEGUARD_DIAGNOSTICS && <PoseGuardDiagnostics />}
   </section>;
 }
