@@ -29,7 +29,8 @@ export const DebugReportIdSchema = z.string().regex(/^0[23][0-9a-f]{64}$/);
 export const SelfieCheckDebugReportSchema = z.strictObject({
   // The upload key embeds the session ID, and the backend accepts only the canonical lowercase form.
   sessionId: z.uuidv4().regex(/^[0-9a-f-]+$/),
-  ts: z.int().nonnegative(),
+  // Unix seconds when the report was filed; values in milliseconds are rejected.
+  ts: z.int().nonnegative().max(9_999_999_999),
   metadata: z.strictObject({
     schemaVersion: z.literal(1),
     os: z.literal("web"),

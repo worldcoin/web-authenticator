@@ -100,7 +100,8 @@ function createAttempt(
     const recent = milestones;
     milestones = [];
     if (!outcome || signal.aborted) return;
-    const ts = Date.now();
+    // Unix seconds, as debug report readers expect.
+    const ts = Math.floor(Date.now() / 1000);
     const metadata = { schemaVersion: 1, os: "web", flowId, environment, stage, elapsedMs: elapsed(), outcome, milestones: recent } as const;
     void (async () => {
       const debugReportId = await id;

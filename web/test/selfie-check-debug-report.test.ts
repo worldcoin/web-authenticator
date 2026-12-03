@@ -49,6 +49,8 @@ test("reports once per failed attempt with bounded context and a shared opaque f
   await settle();
 
   expect(reports).toHaveLength(2);
+  // Unix seconds, not milliseconds.
+  expect(Math.abs(reports[0]!.ts - Date.now() / 1000)).toBeLessThan(60);
   expect(reports[0]?.metadata).toMatchObject({ environment: "sandbox", stage: "poseguard", outcome: report.metadata.outcome, debugReportId: DEBUG_REPORT_ID });
   expect(reports[0]?.metadata.milestones).toHaveLength(MAX_DEBUG_MILESTONES);
   expect(reports[1]?.metadata.outcome).toEqual({ type: "pending", reason: "enrollment_pending" });
