@@ -6,9 +6,15 @@ import { readBounded } from "./bridge";
 import { FACE_ISSUER_SCHEMA_ID } from "./telemetry-seeds";
 
 /** The presign route's limit on a report body. */
-export const MAX_DEBUG_REPORT_BYTES = 256 * 1024;
+const MAX_DEBUG_REPORT_BYTES = 256 * 1024;
 const PRESIGN_PATH = "/api/v1/data/debug-reports";
-const REQUEST_TIMEOUT_MS = 3_000;
+/** Bounds each request, the presign and the PUT; the backend's presign deadline is the same. */
+const REQUEST_TIMEOUT_MS = 10_000;
+/**
+ * Browsers refuse a `keepalive` request once the page's in-flight keepalive bodies would pass
+ * 64 KiB. Keepalive lets a report filed as the page unloads finish; a larger body is sent without it.
+ */
+const KEEPALIVE_BUDGET_BYTES = 64 * 1024;
 
 // The backend returns the signed headers as Go's http.Header: each name maps to its values.
 const PresignSchema = z.object({ url: z.string(), headers: z.record(z.string(), z.array(z.string()).min(1)) });
@@ -16,9 +22,13 @@ const PresignSchema = z.object({ url: z.string(), headers: z.record(z.string(), 
 /**
  * Uploads one report under its `metadata.debugReportId`. The backend presigns a create-only PUT
  * for exactly these bytes, so the PUT cannot overwrite a report or upload different content.
- * Failures are logged by stage and status only; they never reach the caller.
+ * `granted` is checked synchronously before each request, so consent withdrawn in another tab
+ * stops the upload even before this tab aborts `signal`. Failures are logged by stage and status
+ * only; they never reach the caller.
  */
-export async function uploadDebugReport(report: SelfieCheckDebugReport, config: DebugReportUploadConfig, signal: AbortSignal): Promise<void> {
+export async function uploadDebugReport(
+  report: SelfieCheckDebugReport, config: DebugReportUploadConfig, signal: AbortSignal, granted: () => boolean,
+): Promise<void> {
   let stage: "prepare" | "presign" | "upload" = "prepare";
   let status: number | undefined;
   try {
@@ -30,21 +40,25 @@ export async function uploadDebugReport(report: SelfieCheckDebugReport, config: 
     const sha256 = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
     signal.throwIfAborted();
     stage = "presign";
+    const presignUrl = new URL(PRESIGN_PATH, httpsOrigin(config.apiOrigin));
+    const presignBody = new TextEncoder().encode(JSON.stringify({
+      debugReportId: parsed.metadata.debugReportId,
+      issuerSchemaId: FACE_ISSUER_SCHEMA_ID,
+      sessionId: parsed.sessionId,
+      sha256,
+      contentLength: bytes.length,
+    }));
     const deadline = AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
-    const response = await fetch(new URL(PRESIGN_PATH, httpsOrigin(config.apiOrigin)), {
+    if (!granted()) return;
+    const response = await fetch(presignUrl, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       credentials: "omit",
       redirect: "error",
       referrerPolicy: "no-referrer",
+      keepalive: presignBody.length <= KEEPALIVE_BUDGET_BYTES,
       signal: deadline,
-      body: JSON.stringify({
-        debugReportId: parsed.metadata.debugReportId,
-        issuerSchemaId: FACE_ISSUER_SCHEMA_ID,
-        sessionId: parsed.sessionId,
-        sha256,
-        contentLength: bytes.length,
-      }),
+      body: presignBody,
     });
     if (!response.ok) {
       status = response.status;
@@ -56,9 +70,11 @@ export async function uploadDebugReport(report: SelfieCheckDebugReport, config: 
     );
     stage = "upload";
     signal.throwIfAborted();
+    const uploadDeadline = AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]);
+    if (!granted()) return;
     const result = await fetch(url, {
       method: "PUT", headers, body: bytes, credentials: "omit", redirect: "error", referrerPolicy: "no-referrer",
-      signal: AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]),
+      keepalive: bytes.length <= KEEPALIVE_BUDGET_BYTES, signal: uploadDeadline,
     });
     await result.body?.cancel();
     if (!result.ok) {

@@ -30,7 +30,7 @@ export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onR
   endAction?: EndAction;
   /** Returns to an authenticator that is already open; without it the end screen links to `/authenticator`. */
   onReturn?: () => void;
-  /** Starts the failure report for one capture attempt; absent outside a request flow. */
+  /** Starts the failure report for one capture attempt; absent while reports are off. */
   beginDiagnosticAttempt?: () => SelfieCheckDiagnosticAttempt | undefined;
 }) {
   const setCaptureActive = use(CaptureScreenContext);

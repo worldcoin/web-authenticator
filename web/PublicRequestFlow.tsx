@@ -1,6 +1,5 @@
-import { lazy, Suspense, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import type { DiagnosticOutcome, DiagnosticStage } from "./lib/selfie-check-debug-report-schema";
-import { RequestControlsContext, SelfieCheckDiagnosticsContext } from "./AppShell";
+import { lazy, Suspense, use, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { RequestControlsContext, useSelfieCheckDiagnosticFlow } from "./AppShell";
 import { RequestIntro } from "./components/RequestIntro";
 import { RequestCompletion } from "./components/RequestCompletion";
 import { ProcessingStatus, type EndAction } from "./components/ProcessingStatus";
@@ -56,37 +55,25 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
     setControlsHidden(proving);
     return () => setControlsHidden(false);
   }, [proving, setControlsHidden]);
-  const diagnostics = use(SelfieCheckDiagnosticsContext);
-  const activeDiagnostic = useRef<SelfieCheckDiagnosticAttempt | undefined>(undefined);
-  const startReport = useMemo(() => incoming ? diagnostics?.forRequest(incoming.environment) : undefined, [diagnostics, incoming]);
-  const beginDiagnosticAttempt = useCallback((stage: DiagnosticStage) => {
-    activeDiagnostic.current = startReport?.(stage);
-    return activeDiagnostic.current;
-  }, [startReport]);
-  const beginCaptureDiagnostic = useCallback(() => {
-    const active = activeDiagnostic.current;
-    if (!active || active.finished) return beginDiagnosticAttempt("capture");
-    active.enter("capture");
-    return active;
-  }, [beginDiagnosticAttempt]);
-  const finishDiagnostic = useCallback((outcome: DiagnosticOutcome) => {
-    if (!incoming || failed || unsupported) return;
-    (activeDiagnostic.current ?? beginDiagnosticAttempt("request"))?.finish(outcome);
-  }, [beginDiagnosticAttempt, failed, incoming, unsupported]);
+  // Attempts start with the Continue tap: a request ended before then sends no report.
+  const {
+    begin: beginDiagnostic, enter: enterDiagnostic, finish: finishDiagnostic, current: currentDiagnostic,
+  } = useSelfieCheckDiagnosticFlow(incoming?.environment);
+  const beginCaptureDiagnostic = useCallback(() => enterDiagnostic("capture"), [enterDiagnostic]);
 
   const stop = useCallback(() => {
     operation.current?.abort(new DOMException("The request flow stopped.", "AbortError")); operation.current = null;
     session.current?.dispose(); session.current = null;
   }, []);
   useEffect(() => {
-    const cleanup = () => { activeDiagnostic.current?.finish(); stop(); declining.current?.abort(); };
+    const cleanup = () => { finishDiagnostic(); stop(); declining.current?.abort(); };
     const leave = () => {
-      activeDiagnostic.current?.finish({ type: "interrupted", reason: "page_left" });
+      finishDiagnostic({ type: "interrupted", reason: "page_left" });
       cleanup();
     };
     window.addEventListener("pagehide", leave);
     return () => { cleanup(); window.removeEventListener("pagehide", leave); };
-  }, [stop]);
+  }, [finishDiagnostic, stop]);
   useEffect(() => {
     if (!expired) return;
     finishDiagnostic(REQUEST_EXPIRED);
@@ -140,7 +127,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
     if (loading || !incoming || failed || expired || unsupported || flow.stage !== "intro" || operation.current) return;
     const controller = new AbortController();
     operation.current = controller;
-    const diagnostic = beginDiagnosticAttempt("passkey");
+    const diagnostic = beginDiagnostic("passkey");
     const deadline = AbortSignal.any([controller.signal, AbortSignal.timeout(310_000)]);
     setReturnUrl(incoming.returnUrl);
     setOpening(true); setOpenProgress("Opening authenticator…");
@@ -154,7 +141,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
         session.current = value;
         onAbort(value.takenOver, () => {
           if (session.current !== value) return;
-          activeDiagnostic.current?.finish();
+          finishDiagnostic();
           end("handed-off");
         });
         return value;
@@ -187,7 +174,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
       setFlow({ stage: "capture", enroll: holdingBusy(enroll, () => current.holdBusy(), async (signal, update) => {
         update({ phase: "checking", ...PROVING, progress: 1, cameraReady: false });
         // A replayed action replaces the capture screen, so its outcome is never shown.
-        if (await answer(incoming, ready.wallet, AbortSignal.any([signal, controller.signal]), activeDiagnostic.current)) { stop(); onDispose(); }
+        if (await answer(incoming, ready.wallet, AbortSignal.any([signal, controller.signal]), currentDiagnostic())) { stop(); onDispose(); }
       }, controller.signal) });
     } catch (cause) {
       if (controller.signal.aborted) return;
@@ -197,7 +184,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
       else if (cause instanceof WalletTakenOverError) end("handed-off");
       else { stop(); setFlow({ stage: "error", detail: walletOpenErrorMessage(cause) }); }
     } finally { setOpening(false); }
-  }, [loading, incoming, failed, expired, unsupported, flow.stage, onUnlock, onDispose, stop, end, answer, decline, beginDiagnosticAttempt]);
+  }, [loading, incoming, failed, expired, unsupported, flow.stage, onUnlock, onDispose, stop, end, answer, decline, beginDiagnostic, finishDiagnostic, currentDiagnostic]);
 
   const cancel = () => {
     finishDiagnostic({ type: "cancelled", reason: "user_cancelled" });

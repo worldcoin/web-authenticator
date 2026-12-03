@@ -1,6 +1,9 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useSelfieCheckDiagnosticFlow } from "../AppShell";
 import { abortable, onAbort } from "../lib/async";
+import { currentProtocolEnvironment } from "../lib/environment";
 import { createPoseGuardEnrollment, holdingBusy, selfieIssuer, type RunPoseGuard } from "../lib/poseguard/enrollment";
+import type { ProtocolEnvironment } from "../../config/environment";
 import { hasSavedWallet, type WalletOpenMode } from "../lib/wallet-session";
 import { WalletTakenOverError, walletOpenErrorMessage } from "../lib/wallet-errors";
 import type { CredentialMetadata, WalletKit } from "../lib/walletkit";
@@ -16,7 +19,7 @@ export function AuthenticatorAccess({ onOpen, onSignedIn }: {
   const [saved, setSaved] = useState(hasSavedWallet);
   const [records, setRecords] = useState<CredentialMetadata[] | null>(null);
   // Kept while the wallet is open, so reopening the camera resumes a capture that was already submitted.
-  const [enrollment, setEnrollment] = useState<{ enroll: RunPoseGuard } | null>(null);
+  const [enrollment, setEnrollment] = useState<{ enroll: RunPoseGuard; environment: ProtocolEnvironment } | null>(null);
   const [enrolling, setEnrolling] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
   const [error, setError] = useState<string>();
@@ -24,14 +27,16 @@ export function AuthenticatorAccess({ onOpen, onSignedIn }: {
   const [handedOff, setHandedOff] = useState(false);
   const wallet = useRef<{ kit: WalletKit; closed: AbortController } | null>(null);
   const operation = useRef<AbortController | null>(null);
+  const { enter: enterDiagnostic, finish: finishDiagnostic } = useSelfieCheckDiagnosticFlow(enrollment?.environment);
   useEffect(() => {
-    const stop = () => { operation.current?.abort(); closeWallet(wallet); };
+    const stop = () => { finishDiagnostic(); operation.current?.abort(); closeWallet(wallet); };
+    const leave = () => { finishDiagnostic({ type: "interrupted", reason: "page_left" }); stop(); };
     const restore = (event: PageTransitionEvent) => { if (event.persisted) window.location.reload(); };
-    window.addEventListener("pagehide", stop);
+    window.addEventListener("pagehide", leave);
     window.addEventListener("pageshow", restore);
-    return () => { stop(); window.removeEventListener("pagehide", stop); window.removeEventListener("pageshow", restore); };
-  }, []);
-  const lock = () => { closeWallet(wallet); setEnrollment(null); setRecords(null); setError(undefined); setSaved(hasSavedWallet()); };
+    return () => { stop(); window.removeEventListener("pagehide", leave); window.removeEventListener("pageshow", restore); };
+  }, [finishDiagnostic]);
+  const lock = () => { finishDiagnostic(); closeWallet(wallet); setEnrollment(null); setRecords(null); setError(undefined); setSaved(hasSavedWallet()); };
   const startAccess = async (mode: "open" | "create") => {
     if (operation.current) return;
     const controller = new AbortController(); operation.current = controller;
@@ -44,6 +49,7 @@ export function AuthenticatorAccess({ onOpen, onSignedIn }: {
         const opened = wallet.current = { kit: value, closed: new AbortController() };
         onAbort(value.takenOver, () => {
           if (wallet.current !== opened) return;
+          finishDiagnostic();
           // The aborted operation skips its own cleanup, so reset its progress here.
           operation.current?.abort(); operation.current = null;
           closeWallet(wallet);
@@ -71,7 +77,8 @@ export function AuthenticatorAccess({ onOpen, onSignedIn }: {
       const { kit, closed } = wallet.current;
       const enroll = createPoseGuardEnrollment(kit, issuer, closed.signal);
       // Another tab is refused while a capture or issuance runs here, or a submission is unresolved.
-      setEnrollment({ enroll: holdingBusy(enroll, () => kit.holdBusy(), async signal => {
+      setEnrollment({ environment: currentProtocolEnvironment(), enroll: holdingBusy(enroll, () => kit.holdBusy(), async signal => {
+        finishDiagnostic();
         // The credential is saved either way; leaving the camera loads the list again.
         await refreshCredentials(AbortSignal.any([signal, closed.signal])).catch(() => signal.throwIfAborted());
       }, closed.signal) });
@@ -79,6 +86,8 @@ export function AuthenticatorAccess({ onOpen, onSignedIn }: {
     setEnrolling(true);
   };
   const leaveSelfieCheck = () => {
+    // Only an attempt still running is cancelled; a finished one has already reported.
+    finishDiagnostic({ type: "cancelled", reason: "user_cancelled" });
     setEnrolling(false);
     const closed = wallet.current?.closed.signal;
     if (!closed) return;
@@ -86,6 +95,7 @@ export function AuthenticatorAccess({ onOpen, onSignedIn }: {
       if (!closed.aborted) setError("Your credentials could not be loaded. Lock the authenticator and sign in again.");
     });
   };
+  const beginCaptureDiagnostic = () => enterDiagnostic("capture");
   const refreshCredentials = async (signal: AbortSignal) => {
     if (!wallet.current) return;
     setRecords(await abortable(wallet.current.kit.listCredentials(), AbortSignal.any([signal, AbortSignal.timeout(10_000)])));
@@ -93,7 +103,8 @@ export function AuthenticatorAccess({ onOpen, onSignedIn }: {
   };
 
   if (enrolling && enrollment) return <Suspense fallback={<p className="sr-only" role="status">Opening Proof of Presence…</p>}>
-    <SelfieCheck onClose={leaveSelfieCheck} backLabel="Back to authenticator" enroll={enrollment.enroll} onReturn={leaveSelfieCheck} />
+    <SelfieCheck onClose={leaveSelfieCheck} backLabel="Back to authenticator" enroll={enrollment.enroll} onReturn={leaveSelfieCheck}
+      beginDiagnosticAttempt={beginCaptureDiagnostic} />
   </Suspense>;
 
   return <article className="flex min-h-full flex-col p-6 text-foreground-primary min-[600px]:p-10">

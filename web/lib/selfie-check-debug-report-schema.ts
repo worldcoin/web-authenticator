@@ -3,7 +3,7 @@ import { z } from "zod";
 export const MAX_DEBUG_MILESTONES = 12;
 
 const DiagnosticStageSchema = z.enum([
-  "request", "passkey", "capture", "wallet_ready", "credential_prepare", "camera", "poseguard",
+  "passkey", "capture", "wallet_ready", "credential_prepare", "camera", "poseguard",
   "enrollment_submit", "enrollment_poll", "credential_store",
   "proof_generate", "proof_validate", "proof_share",
 ]);

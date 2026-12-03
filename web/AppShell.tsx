@@ -1,10 +1,10 @@
 import { Outlet } from "@tanstack/react-router";
-import { createContext, useEffect, useState } from "react";
+import { createContext, use, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { AppLayout } from "./components/AppLayout";
 import { ConsentScreen } from "./components/ConsentScreen";
-import type { ConsentChoice, ConsentState, LocalConsentClient } from "./lib/consent";
-import { createSelfieCheckDiagnostics } from "./lib/selfie-check-debug-report";
-import { createTelemetrySeeds } from "./lib/telemetry-seeds";
+import { CONSENT_KEY, type ConsentChoice, type ConsentState, type LocalConsentClient } from "./lib/consent";
+import type { DiagnosticOutcome, DiagnosticStage, SelfieCheckDebugReport } from "./lib/selfie-check-debug-report-schema";
+import { createSelfieCheckDiagnostics, type SelfieCheckDiagnosticAttempt } from "./lib/selfie-check-debug-report";
 
 /** Hides shared chrome while the full-screen camera is open. */
 export const CaptureScreenContext = createContext<(active: boolean) => void>(() => {});
@@ -12,7 +12,33 @@ export const CaptureScreenContext = createContext<(active: boolean) => void>(() 
 /** The request flow can reserve the full card for proof progress and completion. */
 export const RequestControlsContext = createContext<(hidden: boolean) => void>(() => {});
 
-export const SelfieCheckDiagnosticsContext = createContext<ReturnType<typeof createSelfieCheckDiagnostics> | null>(null);
+const SelfieCheckDiagnosticsContext = createContext<ReturnType<typeof createSelfieCheckDiagnostics> | null>(null);
+
+/**
+ * The failure reports of one Selfie Check flow in `environment`; without one, no attempt starts.
+ * At most one attempt is active at a time. `finish` and `current` keep their identity, so an effect
+ * that ends the attempt on unmount does not re-run when the environment changes.
+ */
+export function useSelfieCheckDiagnosticFlow(environment: SelfieCheckDebugReport["metadata"]["environment"] | undefined) {
+  const diagnostics = use(SelfieCheckDiagnosticsContext);
+  const active = useRef<SelfieCheckDiagnosticAttempt | undefined>(undefined);
+  /** Starts a new attempt at `stage`. */
+  const begin = useMemo(() => {
+    const start = environment ? diagnostics?.forFlow(environment) : undefined;
+    return (stage: DiagnosticStage) => (active.current = start?.(stage));
+  }, [diagnostics, environment]);
+  /** Moves the active attempt to `stage`, or starts one there when none is active. */
+  const enter = useCallback((stage: DiagnosticStage) => {
+    const attempt = active.current;
+    if (!attempt || attempt.finished) return begin(stage);
+    attempt.enter(stage);
+    return attempt;
+  }, [begin]);
+  /** Ends the active attempt; only an `outcome` is reported. */
+  const finish = useCallback((outcome?: DiagnosticOutcome) => active.current?.finish(outcome), []);
+  const current = useCallback(() => active.current, []);
+  return { begin, enter, finish, current };
+}
 
 /** Chrome and cookie consent around every route. */
 export function AppShell({ consent }: { consent: LocalConsentClient }) {
@@ -24,7 +50,7 @@ export function AppShell({ consent }: { consent: LocalConsentClient }) {
   const [consentBusy, setConsentBusy] = useState(false);
   const [consentError, setConsentError] = useState<string | null>(null);
   // Reports and their id gate on the same consent client: this state in memory, the seed in storage.
-  const [diagnostics] = useState(() => createSelfieCheckDiagnostics(createTelemetrySeeds(consent).faceDebugReportId));
+  const [diagnostics] = useState(() => createSelfieCheckDiagnostics(consent));
 
   useEffect(() => {
     let active = true;
@@ -35,7 +61,17 @@ export function AppShell({ consent }: { consent: LocalConsentClient }) {
       setConsentState(state);
     };
     void consent.read().then(applyConsent, () => applyConsent("unset"));
-    return () => { active = false; };
+    // A choice made in another tab applies here too; a denial there stops reports already in flight.
+    const changed = (event: StorageEvent) => {
+      if (event.key !== CONSENT_KEY && event.key !== null) return;
+      try {
+        applyConsent(consent.current());
+      } catch {
+        applyConsent("unset");
+      }
+    };
+    window.addEventListener("storage", changed);
+    return () => { active = false; window.removeEventListener("storage", changed); };
   }, [consent, diagnostics]);
 
   const chooseConsent = async (choice: ConsentChoice) => {

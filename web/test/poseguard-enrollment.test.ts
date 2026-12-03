@@ -8,6 +8,7 @@ import type { WalletKit } from "../lib/walletkit";
 import { CAPTURE_ID, enrollmentCapture } from "./fixtures/enrollment";
 
 const DEBUG_REPORT_ID = `02${"ab".repeat(32)}`;
+const grantedConsent = { current: () => "granted" as const };
 
 const prompt: PoseGuardPrompt = {
   targets: [
@@ -315,9 +316,9 @@ test.each(["succeeds", "fails"] as const)("resumes a credential save that %s aft
       endpoint: new URL("/api/v2/identity", server.url).href,
     }, signal, async (_video, signal) => ({ signal, close() {}, readFrame: camera.readFrame }));
     const reports: SelfieCheckDebugReport[] = [];
-    const diagnostics = createSelfieCheckDiagnostics(async () => DEBUG_REPORT_ID, () => async report => { reports.push(report); });
+    const diagnostics = createSelfieCheckDiagnostics(grantedConsent, async () => DEBUG_REPORT_ID, () => async report => { reports.push(report); });
     diagnostics.setConsent("granted");
-    const start = diagnostics.forRequest("staging");
+    const start = diagnostics.forFlow("staging");
     const attempt = async () => {
       const diagnostic = start("camera");
       try { return await run({} as HTMLVideoElement, signal, () => {}, diagnostic); }
@@ -396,9 +397,9 @@ test.each([
   }, signal, async (_video, signal) => ({ signal, close() {}, readFrame: camera.readFrame }));
 
   const reports: SelfieCheckDebugReport[] = [];
-  const diagnostics = createSelfieCheckDiagnostics(async () => DEBUG_REPORT_ID, () => async report => { reports.push(report); });
+  const diagnostics = createSelfieCheckDiagnostics(grantedConsent, async () => DEBUG_REPORT_ID, () => async report => { reports.push(report); });
   diagnostics.setConsent("granted");
-  const diagnostic = diagnostics.forRequest("staging")("camera")!;
+  const diagnostic = diagnostics.forFlow("staging")("camera")!;
   await expect(run({} as HTMLVideoElement, signal, () => {}, diagnostic)).rejects.toThrow(message);
   diagnostic.fail(new Error("User-visible error"));
   expect(reports).toHaveLength(1);

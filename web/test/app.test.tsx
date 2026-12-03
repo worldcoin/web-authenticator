@@ -9,7 +9,7 @@ import type { IncomingRequest } from "../lib/incoming-request";
 import type { WalletKit, CredentialMetadata } from "../lib/walletkit";
 import { RequestExpiredError } from "../lib/proof-request";
 import { WalletBusyElsewhereError, WalletOpenError } from "../lib/wallet-errors";
-import type { ConsentState, LocalConsentClient } from "../lib/consent";
+import { CONSENT_KEY, CONSENT_VERSION, createConsentClient, type ConsentState, type LocalConsentClient } from "../lib/consent";
 import type { RequestWalletSession } from "../lib/wallet-session";
 import * as poseGuard from "../lib/poseguard/enrollment";
 import * as diagnostics from "../lib/selfie-check-debug-report";
@@ -23,6 +23,15 @@ const fakeEnrollment = (run: poseGuard.RunPoseGuard, unresolved = () => false): 
 const decidedConsent: LocalConsentClient = { current: () => "denied", read: async () => "denied", save: async choice => choice };
 const grantedConsent: LocalConsentClient = { current: () => "granted", read: async () => "granted", save: async choice => choice };
 afterAll(() => GlobalRegistrator.unregister());
+/** Collects the reports the app files instead of uploading them; `upload` runs after each is collected. */
+function collectReports(upload: () => void = () => {}) {
+  const reports: SelfieCheckDebugReport[] = [];
+  const createDiagnostics = diagnostics.createSelfieCheckDiagnostics;
+  const reporter = spyOn(diagnostics, "createSelfieCheckDiagnostics").mockImplementation((consent, reportId) =>
+    createDiagnostics(consent, reportId, () => async report => { reports.push(SelfieCheckDebugReportSchema.parse(report)); upload(); }));
+  const summary = () => reports.map(({ metadata: { stage, outcome } }) => ({ stage, outcome }));
+  return { reports, summary, restore: () => reporter.mockRestore() };
+}
 // Request flows live at /verify; the landing and authenticator tests visit their own paths.
 const visit = (path: string) => window.history.replaceState(null, "", path);
 beforeEach(() => visit("/verify"));
@@ -282,10 +291,7 @@ test.each(["saved", "replayed", "undelivered", "no issuer", "ineligible", "walle
   const issuer = spyOn(poseGuard, "selfieIssuer");
   if (outcome === "no issuer") issuer.mockReturnValue(undefined);
   const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment");
-  const reports: SelfieCheckDebugReport[] = [];
-  const createDiagnostics = diagnostics.createSelfieCheckDiagnostics;
-  const reporter = spyOn(diagnostics, "createSelfieCheckDiagnostics").mockImplementation(reportId =>
-    createDiagnostics(reportId, () => async report => { reports.push(SelfieCheckDebugReportSchema.parse(report)); }));
+  const reporter = collectReports();
   // A failed attempt reports where it ended; a completed or declined one sends nothing.
   const expectedReport = ({
     saved: undefined, "no issuer": undefined, ineligible: undefined,
@@ -319,24 +325,19 @@ test.each(["saved", "replayed", "undelivered", "no issuer", "ineligible", "walle
     expect(enrollment).not.toHaveBeenCalled();
     expect(view.queryByRole("region", { name: "Selfie capture" })).toBeNull();
     expect(f.calls.terminated).toBe(1);
-    await waitFor(() => expect(reports.map(report => ({ stage: report.metadata.stage, outcome: report.metadata.outcome })))
-      .toEqual(expectedReport ? [expectedReport] : []));
+    await waitFor(() => expect(reporter.summary()).toEqual(expectedReport ? [expectedReport] : []));
   } finally {
     issuer.mockRestore();
     enrollment.mockRestore();
-    reporter.mockRestore();
+    reporter.restore();
   }
 });
 
 test("a consented capture failure sends one report and retry succeeds despite an upload failure", async () => {
   const f = await fixture(11);
   f.incoming.returnUrl = "https://rp.example/done";
-  const reports: SelfieCheckDebugReport[] = [];
-  const createDiagnostics = diagnostics.createSelfieCheckDiagnostics;
-  const reporter = spyOn(diagnostics, "createSelfieCheckDiagnostics").mockImplementation(reportId => createDiagnostics(reportId, () => async report => {
-    reports.push(SelfieCheckDebugReportSchema.parse(report));
-    throw new Error("The report collector is unavailable");
-  }));
+  const reporter = collectReports(() => { throw new Error("The report collector is unavailable"); });
+  const { reports } = reporter;
   const warn = spyOn(console, "warn").mockImplementation(() => {});
   let attempts = 0;
   const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(async () => {
@@ -371,9 +372,151 @@ test("a consented capture failure sends one report and retry succeeds despite an
   } finally {
     cleanup();
     localStorage.clear();
-    reporter.mockRestore();
+    reporter.restore();
     warn.mockRestore();
     enrollment.mockRestore();
+  }
+});
+
+test.each(["page left", "tab backgrounded", "request expired", "wallet taken over"] as const)("a capture under granted consent that ends because the %s", async ending => {
+  const f = await fixture(11);
+  // Expires soon after the capture starts; the other cases have the default ten minutes.
+  if (ending === "request expired") f.incoming.proof = { ...f.incoming.proof, expires_at: Math.floor(Date.now() / 1000) + 2 };
+  const reporter = collectReports();
+  let started = false;
+  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(async () => {
+    started = true;
+    return new Promise(() => {});
+  }));
+  const expected = ({
+    "page left": { type: "interrupted", reason: "page_left" },
+    "tab backgrounded": { type: "interrupted", reason: "tab_backgrounded" },
+    "request expired": { type: "expired", reason: "request_expired" },
+    "wallet taken over": undefined,
+  } satisfies Record<typeof ending, SelfieCheckDebugReport["metadata"]["outcome"] | undefined>)[ending];
+  try {
+    const view = render(<AuthenticatorAppV1 services={f.services} consent={grantedConsent} />);
+    fireEvent.click(await view.findByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(started).toBe(true));
+    if (ending === "page left") act(() => { window.dispatchEvent(new Event("pagehide")); });
+    if (ending === "tab backgrounded") {
+      Object.defineProperty(document, "hidden", { configurable: true, value: true });
+      act(() => { document.dispatchEvent(new Event("visibilitychange")); });
+      expect(await view.findByText("Your camera is off")).toBeTruthy();
+    }
+    if (ending === "request expired") expect(await view.findByRole("heading", { name: "This request has expired" }, { timeout: 3_000 })).toBeTruthy();
+    if (ending === "wallet taken over") {
+      act(() => f.takeover.abort());
+      // A handoff is not a failure: the other tab carries on.
+      expect(await view.findByRole("heading", { name: "Continued in another tab" })).toBeTruthy();
+    }
+    await waitFor(() => expect(reporter.summary()).toEqual(expected ? [{ stage: "capture", outcome: expected }] : []));
+    if (!expected) {
+      await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+      expect(reporter.reports).toEqual([]);
+    }
+  } finally {
+    Reflect.deleteProperty(document, "hidden");
+    enrollment.mockRestore();
+    reporter.restore();
+  }
+});
+
+test.each(["camera denied", "closed mid-capture", "page left", "completed", "wallet taken over"] as const)("standalone setup under granted consent: %s", async ending => {
+  localStorage.setItem("world-id-wallet-v1", JSON.stringify({ version: 1, credentialId: "ab" }));
+  visit("/authenticator");
+  const f = await fixture(11);
+  const reporter = collectReports();
+  let started = false;
+  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(async (_video, _signal, update) => {
+    started = true;
+    if (ending === "camera denied") throw new DOMException("private camera details", "NotAllowedError");
+    if (ending === "completed") { f.issue(); return "completed"; }
+    update({ phase: "framing", title: "Look straight", hint: "", progress: 0, cameraReady: true, target: null, poseStep: { index: 1, total: 4 } });
+    return new Promise(() => {});
+  }));
+  const expected = ({
+    "camera denied": { type: "failed", reason: "permission_denied" },
+    "closed mid-capture": { type: "cancelled", reason: "user_cancelled" },
+    "page left": { type: "interrupted", reason: "page_left" },
+    completed: undefined,
+    "wallet taken over": undefined,
+  } satisfies Record<typeof ending, SelfieCheckDebugReport["metadata"]["outcome"] | undefined>)[ending];
+  try {
+    const view = render(<AuthenticatorAppV1 services={f.services} consent={grantedConsent} />);
+    fireEvent.click(await view.findByRole("button", { name: "Sign in with passkey" }));
+    fireEvent.click(await view.findByRole("button", { name: "Set up Proof of Presence" }));
+    await waitFor(() => expect(started).toBe(true));
+    if (ending === "camera denied") expect(await view.findByRole("button", { name: "Try again" })).toBeTruthy();
+    if (ending === "closed mid-capture") fireEvent.click(await view.findByRole("button", { name: "Back to authenticator" }));
+    if (ending === "page left") act(() => { window.dispatchEvent(new Event("pagehide")); });
+    if (ending === "completed") {
+      await view.findByTestId("all-set", undefined, { timeout: 3_000 });
+      // The completed attempt has ended: leaving now reports nothing either.
+      fireEvent.click(view.getByRole("button", { name: "Return to authenticator" }));
+      act(() => { window.dispatchEvent(new Event("pagehide")); });
+    }
+    if (ending === "wallet taken over") {
+      await waitFor(() => expect(f.calls.busy).toBe(1));
+      act(() => f.takeover.abort());
+      expect(await view.findByText("Continued in another tab.")).toBeTruthy();
+    }
+    await waitFor(() => expect(reporter.summary()).toEqual(expected ? [{ stage: "capture", outcome: expected }] : []));
+    if (expected) expect(reporter.reports[0]?.metadata.environment).toBe("staging");
+    else {
+      await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+      expect(reporter.reports).toEqual([]);
+    }
+  } finally {
+    enrollment.mockRestore();
+    reporter.restore();
+    localStorage.clear();
+  }
+});
+
+test.each([
+  { notified: true, title: "a denial in another tab aborts an upload paused at presign" },
+  { notified: false, title: "a denial in another tab stops the PUT even before this tab is notified" },
+])("$title", async ({ notified }) => {
+  const f = await fixture(11);
+  const record = (choice: "granted" | "denied") => localStorage.setItem(CONSENT_KEY, JSON.stringify({ choice, version: CONSENT_VERSION, at: Date.now() }));
+  record("granted");
+  const presign = Promise.withResolvers<Response>();
+  const requests: (RequestInit | undefined)[] = [];
+  const fetch = spyOn(globalThis, "fetch").mockImplementation(((_input: RequestInfo | URL, init?: RequestInit) => {
+    requests.push(init);
+    return presign.promise;
+  }) as typeof globalThis.fetch);
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(async () => {
+    throw new DOMException("private camera details", "NotAllowedError");
+  }));
+  try {
+    const view = render(<AuthenticatorAppV1 services={f.services} consent={createConsentClient()} />);
+    fireEvent.click(await view.findByRole("button", { name: "Continue" }));
+    await waitFor(() => expect(requests).toHaveLength(1));
+    const [request] = requests;
+    expect(localStorage.getItem(TELEMETRY_SEEDS_KEY)).not.toBeNull();
+
+    record("denied");
+    if (notified) {
+      act(() => { window.dispatchEvent(new StorageEvent("storage", { key: CONSENT_KEY, storageArea: localStorage })); });
+      expect(request?.signal?.aborted).toBe(true);
+      // Reading the denial deletes the seed the report id came from.
+      expect(localStorage.getItem(TELEMETRY_SEEDS_KEY)).toBeNull();
+    }
+    presign.resolve(new Response(JSON.stringify({
+      url: `${ENVIRONMENTS.staging.debugReports!.uploadOrigin}/report.json`, headers: { "If-None-Match": ["*"] },
+    })));
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+    expect(fetch).toHaveBeenCalledTimes(1);
+    // Withdrawn consent is not an upload failure.
+    expect(warn).not.toHaveBeenCalledWith("selfie_check_debug_upload_failed", expect.anything());
+  } finally {
+    fetch.mockRestore();
+    warn.mockRestore();
+    enrollment.mockRestore();
+    localStorage.clear();
   }
 });
 
@@ -390,10 +533,7 @@ test("public non-Selfie requests stop before capture or wallet access", async ()
 test("public cancellation closes the request even when the bridge is unavailable", async () => {
   const f = await fixture(11);
   f.incoming.cancel = async () => { throw new Error("offline"); };
-  const reports: SelfieCheckDebugReport[] = [];
-  const createDiagnostics = diagnostics.createSelfieCheckDiagnostics;
-  const reporter = spyOn(diagnostics, "createSelfieCheckDiagnostics").mockImplementation(reportId =>
-    createDiagnostics(reportId, () => async report => { reports.push(SelfieCheckDebugReportSchema.parse(report)); }));
+  const reporter = collectReports();
   try {
     const view = render(<AuthenticatorAppV1 services={f.services} consent={grantedConsent} />);
     fireEvent.click(await view.findByRole("button", { name: "Cancel request" }));
@@ -401,10 +541,11 @@ test("public cancellation closes the request even when the bridge is unavailable
     expect(await view.findByText(/requesting app could not be notified/)).toBeTruthy();
     expect(view.queryByRole("button", { name: "Continue" })).toBeNull();
     expect(f.calls.prove).toBe(0);
-    expect(reports).toHaveLength(1);
-    expect(reports[0]?.metadata).toMatchObject({ stage: "request", outcome: { type: "cancelled", reason: "user_cancelled" } });
+    // No Selfie Check attempt ran, so there is nothing to report.
+    await act(() => new Promise(resolve => setTimeout(resolve, 0)));
+    expect(reporter.reports).toEqual([]);
   } finally {
-    reporter.mockRestore();
+    reporter.restore();
   }
 });
 
