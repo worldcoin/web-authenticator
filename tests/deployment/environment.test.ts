@@ -54,11 +54,21 @@ test("each environment's CSP allows exactly its own services", () => {
   }
 });
 
-test("an enabled debug report transport adds only its presign and upload origins", () => {
-  const debugReports = { apiOrigin: "https://presign.example", uploadOrigin: "https://reports.example" };
-  const sources = connectSources("staging", { ...ENVIRONMENTS.staging, debugReports });
-  expect(sources).toEqual([...connectSources("staging"), debugReports.apiOrigin, debugReports.uploadOrigin]);
-  expect(connectSources("production")).not.toContain(debugReports.uploadOrigin);
+test("debug report uploads reach only their environment's presign API and bucket", () => {
+  const staging = securityHeaders("staging")["Content-Security-Policy"];
+  expect(ENVIRONMENTS.staging.debugReports).toEqual({
+    apiOrigin: "https://app.stage.orb.worldcoin.org",
+    uploadOrigin: "https://wld-ml-face-auth-debug-reports-eu-central-1-stage.s3.eu-central-1.amazonaws.com",
+  });
+  for (const origin of Object.values(ENVIRONMENTS.staging.debugReports!)) {
+    expect(origin).toBe(new URL(origin).origin);
+    expect(staging).toContain(` ${origin}`);
+  }
+  // Production uploads stay off, so its CSP allows neither host.
+  expect(ENVIRONMENTS.production.debugReports).toBeNull();
+  const production = securityHeaders("production")["Content-Security-Policy"];
+  expect(production).not.toContain("orb.worldcoin.org");
+  expect(production).not.toContain("amazonaws.com");
 });
 
 test("TEE policies, when enabled, use wss and full SHA-384 measurements", () => {

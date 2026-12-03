@@ -7,6 +7,8 @@ import { createSelfieCheckDiagnostics } from "../lib/selfie-check-debug-report";
 import type { WalletKit } from "../lib/walletkit";
 import { CAPTURE_ID, enrollmentCapture } from "./fixtures/enrollment";
 
+const DEBUG_REPORT_ID = `02${"ab".repeat(32)}`;
+
 const prompt: PoseGuardPrompt = {
   targets: [
     { targetPitch: 0, targetYaw: 30 },
@@ -313,7 +315,7 @@ test.each(["succeeds", "fails"] as const)("resumes a credential save that %s aft
       endpoint: new URL("/api/v2/identity", server.url).href,
     }, signal, async (_video, signal) => ({ signal, close() {}, readFrame: camera.readFrame }));
     const reports: SelfieCheckDebugReport[] = [];
-    const diagnostics = createSelfieCheckDiagnostics(async report => { reports.push(report); });
+    const diagnostics = createSelfieCheckDiagnostics(async () => DEBUG_REPORT_ID, () => async report => { reports.push(report); });
     diagnostics.setConsent("granted");
     const start = diagnostics.forRequest("staging");
     const attempt = async () => {
@@ -394,7 +396,7 @@ test.each([
   }, signal, async (_video, signal) => ({ signal, close() {}, readFrame: camera.readFrame }));
 
   const reports: SelfieCheckDebugReport[] = [];
-  const diagnostics = createSelfieCheckDiagnostics(async report => { reports.push(report); });
+  const diagnostics = createSelfieCheckDiagnostics(async () => DEBUG_REPORT_ID, () => async report => { reports.push(report); });
   diagnostics.setConsent("granted");
   const diagnostic = diagnostics.forRequest("staging")("camera")!;
   await expect(run({} as HTMLVideoElement, signal, () => {}, diagnostic)).rejects.toThrow(message);

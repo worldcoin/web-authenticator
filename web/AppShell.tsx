@@ -2,8 +2,9 @@ import { Outlet } from "@tanstack/react-router";
 import { createContext, useEffect, useState } from "react";
 import { AppLayout } from "./components/AppLayout";
 import { ConsentScreen } from "./components/ConsentScreen";
-import type { ConsentChoice, ConsentClient, ConsentState } from "./lib/consent";
+import type { ConsentChoice, ConsentState, LocalConsentClient } from "./lib/consent";
 import { createSelfieCheckDiagnostics } from "./lib/selfie-check-debug-report";
+import { createTelemetrySeeds } from "./lib/telemetry-seeds";
 
 /** Hides shared chrome while the full-screen camera is open. */
 export const CaptureScreenContext = createContext<(active: boolean) => void>(() => {});
@@ -14,7 +15,7 @@ export const RequestControlsContext = createContext<(hidden: boolean) => void>((
 export const SelfieCheckDiagnosticsContext = createContext<ReturnType<typeof createSelfieCheckDiagnostics> | null>(null);
 
 /** Chrome and cookie consent around every route. */
-export function AppShell({ consent }: { consent: ConsentClient }) {
+export function AppShell({ consent }: { consent: LocalConsentClient }) {
   const [requestControlsHidden, setRequestControlsHidden] = useState(false);
   const [captureActive, setCaptureActive] = useState(false);
   // null until the stored choice is read; analytics stays off unless the state is "granted".
@@ -22,7 +23,8 @@ export function AppShell({ consent }: { consent: ConsentClient }) {
   const [consentOpen, setConsentOpen] = useState(false);
   const [consentBusy, setConsentBusy] = useState(false);
   const [consentError, setConsentError] = useState<string | null>(null);
-  const [diagnostics] = useState(createSelfieCheckDiagnostics);
+  // Reports and their id gate on the same consent client: this state in memory, the seed in storage.
+  const [diagnostics] = useState(() => createSelfieCheckDiagnostics(createTelemetrySeeds(consent).faceDebugReportId));
 
   useEffect(() => {
     let active = true;

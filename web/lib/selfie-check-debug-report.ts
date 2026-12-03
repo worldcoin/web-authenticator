@@ -16,7 +16,15 @@ export type SelfieCheckDiagnosticAttempt = {
   fail: (error: unknown) => void;
 };
 
-export function createSelfieCheckDiagnostics(upload = uploadConfiguredReport) {
+type Upload = (report: SelfieCheckDebugReport, signal: AbortSignal) => Promise<void>;
+/** The uploader for a request environment, or undefined where uploads are off. */
+type Uploads = (environment: RequestEnvironment) => Upload | undefined;
+
+/**
+ * Collects one failure report per failed Selfie Check attempt while analytics consent is granted.
+ * `reportId` is the browser's debug report id (see `TelemetrySeeds`); without one, nothing is sent.
+ */
+export function createSelfieCheckDiagnostics(reportId: () => Promise<string | undefined>, uploads: Uploads = configuredUpload) {
   let consent: AbortController | undefined;
   return {
     setConsent(state: ConsentState) {
@@ -27,12 +35,13 @@ export function createSelfieCheckDiagnostics(upload = uploadConfiguredReport) {
       }
     },
     forRequest(environment: RequestEnvironment) {
+      const upload = uploads(environment);
       let flowId: string | undefined;
       return (stage: DiagnosticStage): SelfieCheckDiagnosticAttempt | undefined => {
-        if (!consent) return;
+        if (!consent || !upload) return;
         try {
           flowId ??= crypto.randomUUID();
-          return createAttempt(flowId, environment, stage, consent.signal, upload);
+          return createAttempt(flowId, environment, stage, consent.signal, reportId, upload);
         } catch {
           reportFailure();
         }
@@ -43,7 +52,7 @@ export function createSelfieCheckDiagnostics(upload = uploadConfiguredReport) {
 
 function createAttempt(
   flowId: string, environment: RequestEnvironment, initialStage: DiagnosticStage,
-  signal: AbortSignal, upload: typeof uploadConfiguredReport,
+  signal: AbortSignal, reportId: () => Promise<string | undefined>, upload: Upload,
 ): SelfieCheckDiagnosticAttempt {
   const sessionId = crypto.randomUUID();
   const started = performance.now();
@@ -72,14 +81,14 @@ function createAttempt(
     const recent = milestones;
     milestones = [];
     if (!outcome || signal.aborted) return;
-    const report: SelfieCheckDebugReport = {
-      sessionId,
-      ts: Date.now(),
-      metadata: { schemaVersion: 1, os: "web", flowId, environment, stage, elapsedMs: elapsed(), outcome, milestones: recent },
-    };
-    void Promise.resolve().then(() => {
-      if (!signal.aborted) return upload(report, signal);
-    }).catch(() => {
+    const ts = Date.now();
+    const metadata = { schemaVersion: 1, os: "web", flowId, environment, stage, elapsedMs: elapsed(), outcome, milestones: recent } as const;
+    void (async () => {
+      // The id's seed exists only while stored consent is granted, so a revocation in another tab also stops the upload.
+      const debugReportId = await reportId();
+      if (debugReportId === undefined || signal.aborted) return;
+      await upload({ sessionId, ts, metadata: { ...metadata, debugReportId } }, signal);
+    })().catch(() => {
       if (!signal.aborted) reportFailure();
     });
   }
@@ -102,10 +111,9 @@ function failureOutcome(error: unknown, stage: DiagnosticStage): DiagnosticOutco
   }
 }
 
-async function uploadConfiguredReport(report: SelfieCheckDebugReport, signal: AbortSignal) {
-  const environment = report.metadata.environment === "production" ? "production" : "staging";
-  const config = ENVIRONMENTS[environment].debugReports;
-  if (config) await uploadDebugReport(report, config, signal);
+function configuredUpload(environment: RequestEnvironment): Upload | undefined {
+  const config = ENVIRONMENTS[environment === "production" ? "production" : "staging"].debugReports;
+  return config ? (report, signal) => uploadDebugReport(report, config, signal) : undefined;
 }
 
 function reportFailure() {

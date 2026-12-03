@@ -9,18 +9,19 @@ import type { IncomingRequest } from "../lib/incoming-request";
 import type { WalletKit, CredentialMetadata } from "../lib/walletkit";
 import { RequestExpiredError } from "../lib/proof-request";
 import { WalletBusyElsewhereError, WalletOpenError } from "../lib/wallet-errors";
-import type { ConsentClient } from "../lib/consent";
+import type { ConsentState, LocalConsentClient } from "../lib/consent";
 import type { RequestWalletSession } from "../lib/wallet-session";
 import * as poseGuard from "../lib/poseguard/enrollment";
 import * as diagnostics from "../lib/selfie-check-debug-report";
+import { debugReportId, TELEMETRY_SEEDS_KEY } from "../lib/telemetry-seeds";
 
 beforeAll(() => GlobalRegistrator.register({ url: "http://localhost:4173/" }));
 /** A fake enrollment; `unresolved` is whether the issuer may hold a capture it has not issued yet. */
 const fakeEnrollment = (run: poseGuard.RunPoseGuard, unresolved = () => false): poseGuard.PoseGuardEnrollment =>
   Object.assign(run, { hasUnresolvedSubmission: unresolved });
 // Most tests are about other flows: consent is already decided, so the consent screen never renders.
-const decidedConsent: ConsentClient = { read: async () => "denied", save: async choice => choice };
-const grantedConsent: ConsentClient = { read: async () => "granted", save: async choice => choice };
+const decidedConsent: LocalConsentClient = { current: () => "denied", read: async () => "denied", save: async choice => choice };
+const grantedConsent: LocalConsentClient = { current: () => "granted", read: async () => "granted", save: async choice => choice };
 afterAll(() => GlobalRegistrator.unregister());
 // Request flows live at /verify; the landing and authenticator tests visit their own paths.
 const visit = (path: string) => window.history.replaceState(null, "", path);
@@ -116,7 +117,7 @@ test("a first visit sees the consent screen before the home page, and the choice
   const f = await fixture(1); f.services.load = async () => null;
   const saved: string[] = [];
   let state: "granted" | "denied" | "unset" = "unset";
-  const consent: ConsentClient = { read: async () => state, save: async choice => { saved.push(choice); state = choice; return choice; } };
+  const consent: LocalConsentClient = { current: () => state, read: async () => state, save: async choice => { saved.push(choice); state = choice; return choice; } };
   const view = render(<AuthenticatorAppV1 services={f.services} consent={consent} />);
   expect(await view.findByRole("heading", { name: "Help improve World ID" })).toBeTruthy();
   expect(view.getByText(/Never photos, face data, or account identifiers/)).toBeTruthy();
@@ -134,7 +135,7 @@ test("a first visit sees the consent screen before the home page, and the choice
 
 test("a request link waits behind consent, then shows the request before unlocking", async () => {
   const f = await fixture(11);
-  const consent: ConsentClient = { read: async () => "unset", save: async choice => choice };
+  const consent: LocalConsentClient = { current: () => "unset", read: async () => "unset", save: async choice => choice };
   const view = render(<AuthenticatorAppV1 services={f.services} consent={consent} />);
   expect(await view.findByRole("heading", { name: "Help improve World ID" })).toBeTruthy();
   expect(view.queryByRole("button", { name: "Continue" })).toBeNull();
@@ -149,7 +150,7 @@ test("a request link waits behind consent, then shows the request before unlocki
 
 test("a failed consent save keeps the consent screen with an error", async () => {
   const f = await fixture(1); f.services.load = async () => null;
-  const consent: ConsentClient = { read: async () => "unset", save: async () => { throw new Error("offline"); } };
+  const consent: LocalConsentClient = { current: () => "unset", read: async () => "unset", save: async () => { throw new Error("offline"); } };
   const view = render(<AuthenticatorAppV1 services={f.services} consent={consent} />);
   fireEvent.click(await view.findByRole("button", { name: "Accept" }));
   expect(await view.findByText("Your choice couldn’t be saved. Try again.")).toBeTruthy();
@@ -158,7 +159,8 @@ test("a failed consent save keeps the consent screen with an error", async () =>
 
 test("unreadable consent storage asks again rather than assuming a choice", async () => {
   const f = await fixture(1); f.services.load = async () => null;
-  const consent: ConsentClient = { read: async () => { throw new Error("offline"); }, save: async choice => choice };
+  const offline = (): never => { throw new Error("offline"); };
+  const consent: LocalConsentClient = { current: offline, read: async () => offline(), save: async choice => choice };
   const view = render(<AuthenticatorAppV1 services={f.services} consent={consent} />);
   expect(await view.findByRole("heading", { name: "Help improve World ID" })).toBeTruthy();
 });
@@ -282,8 +284,8 @@ test.each(["saved", "replayed", "undelivered", "no issuer", "ineligible", "walle
   const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment");
   const reports: SelfieCheckDebugReport[] = [];
   const createDiagnostics = diagnostics.createSelfieCheckDiagnostics;
-  const reporter = spyOn(diagnostics, "createSelfieCheckDiagnostics").mockImplementation(() =>
-    createDiagnostics(async report => { reports.push(SelfieCheckDebugReportSchema.parse(report)); }));
+  const reporter = spyOn(diagnostics, "createSelfieCheckDiagnostics").mockImplementation(reportId =>
+    createDiagnostics(reportId, () => async report => { reports.push(SelfieCheckDebugReportSchema.parse(report)); }));
   // A failed attempt reports where it ended; a completed or declined one sends nothing.
   const expectedReport = ({
     saved: undefined, "no issuer": undefined, ineligible: undefined,
@@ -331,7 +333,7 @@ test("a consented capture failure sends one report and retry succeeds despite an
   f.incoming.returnUrl = "https://rp.example/done";
   const reports: SelfieCheckDebugReport[] = [];
   const createDiagnostics = diagnostics.createSelfieCheckDiagnostics;
-  const reporter = spyOn(diagnostics, "createSelfieCheckDiagnostics").mockImplementation(() => createDiagnostics(async report => {
+  const reporter = spyOn(diagnostics, "createSelfieCheckDiagnostics").mockImplementation(reportId => createDiagnostics(reportId, () => async report => {
     reports.push(SelfieCheckDebugReportSchema.parse(report));
     throw new Error("The report collector is unavailable");
   }));
@@ -343,7 +345,8 @@ test("a consented capture failure sends one report and retry succeeds despite an
     return "completed";
   }));
   try {
-    const consent: ConsentClient = { read: async () => "unset", save: async choice => choice };
+    let state: ConsentState = "unset";
+    const consent: LocalConsentClient = { current: () => state, read: async () => state, save: async choice => (state = choice) };
     const view = render(<AuthenticatorAppV1 services={f.services} consent={consent} />);
     await view.findByRole("heading", { name: "Help improve World ID" });
     fireEvent.click(view.getByRole("button", { name: "Accept" }));
@@ -355,6 +358,9 @@ test("a consented capture failure sends one report and retry succeeds despite an
     await waitFor(() => expect(reports).toHaveLength(1));
     expect(reports[0]?.metadata).toMatchObject({ stage: "capture", outcome: { type: "failed", reason: "permission_denied" } });
     expect(reports[0]?.metadata.milestones.map(({ stage }) => stage)).toEqual(["passkey", "wallet_ready", "capture"]);
+    // The report is filed under the id of the seed that consent allowed this browser to keep.
+    const seed = (JSON.parse(localStorage.getItem(TELEMETRY_SEEDS_KEY)!) as { debugReport: Record<string, string> }).debugReport[11]!;
+    expect(reports[0]?.metadata.debugReportId).toBe(await debugReportId(seed));
     expect(JSON.stringify(reports)).not.toContain("private camera details");
     fireEvent.click(retry);
     await view.findByTestId("all-set", undefined, { timeout: 3_000 });
@@ -364,6 +370,7 @@ test("a consented capture failure sends one report and retry succeeds despite an
     expect(warn).toHaveBeenCalledWith("selfie_check_debug_report_failed");
   } finally {
     cleanup();
+    localStorage.clear();
     reporter.mockRestore();
     warn.mockRestore();
     enrollment.mockRestore();
@@ -385,8 +392,8 @@ test("public cancellation closes the request even when the bridge is unavailable
   f.incoming.cancel = async () => { throw new Error("offline"); };
   const reports: SelfieCheckDebugReport[] = [];
   const createDiagnostics = diagnostics.createSelfieCheckDiagnostics;
-  const reporter = spyOn(diagnostics, "createSelfieCheckDiagnostics").mockImplementation(() =>
-    createDiagnostics(async report => { reports.push(report); }));
+  const reporter = spyOn(diagnostics, "createSelfieCheckDiagnostics").mockImplementation(reportId =>
+    createDiagnostics(reportId, () => async report => { reports.push(SelfieCheckDebugReportSchema.parse(report)); }));
   try {
     const view = render(<AuthenticatorAppV1 services={f.services} consent={grantedConsent} />);
     fireEvent.click(await view.findByRole("button", { name: "Cancel request" }));

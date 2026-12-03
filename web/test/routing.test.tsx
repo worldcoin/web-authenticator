@@ -2,13 +2,13 @@ import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { cleanup, render } from "@testing-library/react";
 import { AuthenticatorAppV1 } from "../App";
-import type { ConsentClient } from "../lib/consent";
+import type { LocalConsentClient } from "../lib/consent";
 
 beforeAll(() => GlobalRegistrator.register({ url: "http://localhost:4173/" }));
 afterAll(() => GlobalRegistrator.unregister());
 afterEach(() => { cleanup(); window.history.replaceState(null, "", "/"); });
 
-const consent: ConsentClient = { read: async () => "denied", save: async choice => choice };
+const consent: LocalConsentClient = { current: () => "denied", read: async () => "denied", save: async choice => choice };
 const open = async () => { throw new Error("not used"); };
 const requestId = "550e8400-e29b-41d4-a716-446655440000";
 

@@ -23,12 +23,17 @@ const DiagnosticOutcomeSchema = z.discriminatedUnion("type", [
 
 const DiagnosticMilestoneSchema = z.strictObject({ stage: DiagnosticStageSchema, elapsedMs: z.int().nonnegative() });
 
+/** A browser's compressed secp256k1 debug report key: 33 bytes as 66 lowercase hex characters. */
+export const DebugReportIdSchema = z.string().regex(/^0[23][0-9a-f]{64}$/);
+
 export const SelfieCheckDebugReportSchema = z.strictObject({
-  sessionId: z.uuidv4(),
+  // The upload key embeds the session ID, and the backend accepts only the canonical lowercase form.
+  sessionId: z.uuidv4().regex(/^[0-9a-f-]+$/),
   ts: z.int().nonnegative(),
   metadata: z.strictObject({
     schemaVersion: z.literal(1),
     os: z.literal("web"),
+    debugReportId: DebugReportIdSchema,
     flowId: z.uuidv4(),
     environment: z.enum(["staging", "sandbox", "production"]),
     elapsedMs: z.int().nonnegative(),
