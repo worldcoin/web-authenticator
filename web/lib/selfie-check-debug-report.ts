@@ -71,7 +71,7 @@ function createAttempt(
   upload: (report: SelfieCheckDebugReport, signal: AbortSignal) => Promise<void>,
 ): SelfieCheckDiagnosticAttempt {
   const sessionId = crypto.randomUUID();
-  // Resolved now so a report filed as the page unloads does not wait for the curve or the seed lock.
+  // Resolved now so a report filed as the page unloads does not also wait for the curve or the seed lock.
   const id = reportId();
   id.catch(() => {});
   const started = performance.now();

@@ -12,7 +12,8 @@ const PRESIGN_PATH = "/api/v1/data/debug-reports";
 const REQUEST_TIMEOUT_MS = 10_000;
 /**
  * Browsers refuse a `keepalive` request once the page's in-flight keepalive bodies would pass
- * 64 KiB. Keepalive lets a report filed as the page unloads finish; a larger body is sent without it.
+ * 64 KiB, so a larger body is sent without it. Keepalive only keeps a request that already started:
+ * a report filed as the page unloads is best-effort, because the PUT needs the presign response.
  */
 const KEEPALIVE_BUDGET_BYTES = 64 * 1024;
 
