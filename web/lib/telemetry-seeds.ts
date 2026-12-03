@@ -38,9 +38,10 @@ export type SeedLock = <T>(create: () => T) => Promise<T>;
 const SEEDS_LOCK = "world-id-telemetry-seeds-v1";
 
 // Tabs see each other's localStorage writes asynchronously, so two tabs creating the first seed at
-// once could each keep a different one. Browsers without Web Locks run unserialized.
+// once could each keep a different one. Browsers without Web Locks run unserialized; some DOM
+// implementations expose `navigator.locks` as null rather than leaving it undefined.
 const browserLock: SeedLock = create =>
-  navigator.locks === undefined ? Promise.resolve(create()) : navigator.locks.request(SEEDS_LOCK, () => create());
+  navigator.locks == null ? Promise.resolve(create()) : navigator.locks.request(SEEDS_LOCK, () => create());
 
 // Storage is resolved per call: reading `window.localStorage` itself throws when storage is blocked.
 export function createTelemetrySeeds(
