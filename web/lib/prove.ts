@@ -1,6 +1,7 @@
 import { abortable } from "./async";
 import { checkRequestCredentials, type IncomingRequest } from "./incoming-request";
 import { checkExpiry, RequestExpiredError } from "./proof-request";
+import type { SelfieCheckDiagnosticAttempt } from "./selfie-check-debug-report";
 import { WalletOpenError } from "./wallet-errors";
 import type { WalletKit } from "./walletkit";
 
@@ -10,11 +11,14 @@ const ANSWER_TIMEOUT_MS = 120_000;
 export class ProofReplayedError extends Error {}
 
 /** Answers the request: proves it with the wallet's credentials and delivers the proof to the app. */
-export async function proveAndDeliver(incoming: IncomingRequest, wallet: WalletKit, signal: AbortSignal): Promise<void> {
+export async function proveAndDeliver(
+  incoming: IncomingRequest, wallet: WalletKit, signal: AbortSignal, diagnostic?: SelfieCheckDiagnosticAttempt,
+): Promise<void> {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(ANSWER_TIMEOUT_MS)]);
+  diagnostic?.enter("proof_generate");
   const proof = await createProof(incoming, wallet, deadline);
   try {
-    await incoming.deliver(proof, deadline);
+    await incoming.deliver(proof, deadline, diagnostic);
   } catch (cause) {
     deadline.throwIfAborted();
     if (cause instanceof RequestExpiredError) throw cause;

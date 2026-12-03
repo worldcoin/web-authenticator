@@ -13,6 +13,7 @@ import { actions, completionTitle } from "./styles";
 import { Button } from "../design/Button";
 import { iconButtonStyle } from "../design/buttons";
 import { Icon } from "../design/Icon";
+import type { SelfieCheckDiagnosticAttempt } from "../lib/selfie-check-debug-report";
 
 // 11 units inside the ring viewBox, scaling with the aperture on narrow screens.
 const APERTURE_INSET = "absolute inset-x-[calc(11/345.005*100%)] inset-y-[calc(11/481.637*100%)]";
@@ -20,7 +21,7 @@ const APERTURE_INSET = "absolute inset-x-[calc(11/345.005*100%)] inset-y-[calc(1
 const CAMERA_WIDTH = "w-[min(345px,max(60px,calc((var(--experience-height)_-_292px)*0.7163)))]";
 
 /** The camera screen: captures with PoseGuard and enrolls through `enroll`, ending on "You're all set". */
-export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onReturn, fromRequest = false }: {
+export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onReturn, fromRequest = false, beginDiagnosticAttempt }: {
   onClose: () => void;
   backLabel: string;
   enroll: RunPoseGuard;
@@ -29,12 +30,17 @@ export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onR
   endAction?: EndAction;
   /** Returns to an authenticator that is already open; without it the end screen links to `/authenticator`. */
   onReturn?: () => void;
+  /** Starts the failure report for one capture attempt; absent while reports are off. */
+  beginDiagnosticAttempt?: () => SelfieCheckDiagnosticAttempt | undefined;
 }) {
   const setCaptureActive = use(CaptureScreenContext);
   useEffect(() => { setCaptureActive(true); return () => setCaptureActive(false); }, [setCaptureActive]);
   const video = useRef<HTMLVideoElement>(null);
   const controller = useRef<AbortController | null>(null);
   const enrollmentFinished = useRef(false);
+  const beginDiagnostics = useRef(beginDiagnosticAttempt);
+  const captureDiagnostic = useRef<SelfieCheckDiagnosticAttempt | undefined>(undefined);
+  useEffect(() => { beginDiagnostics.current = beginDiagnosticAttempt; }, [beginDiagnosticAttempt]);
   const [state, setState] = useState<CaptureState>(INITIAL_CAPTURE_STATE);
   const [departingRing, setDepartingRing] = useState<CaptureState>();
   const [attempt, setAttempt] = useState(0);
@@ -57,7 +63,12 @@ export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onR
     };
     const visibility = () => {
       if (enrollmentFinished.current) return;
-      if (document.hidden) pause();
+      if (document.hidden) {
+        if (controller.current && !controller.current.signal.aborted) {
+          captureDiagnostic.current?.finish({ type: "interrupted", reason: "tab_backgrounded" });
+        }
+        pause();
+      }
       else { setState(INITIAL_CAPTURE_STATE); setVisible(true); setAttempt(value => value + 1); }
     };
     document.addEventListener("visibilitychange", visibility);
@@ -72,6 +83,8 @@ export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onR
     if (!visible || !video.current) return;
     const active = new AbortController();
     controller.current = active;
+    const diagnostic = beginDiagnostics.current?.();
+    captureDiagnostic.current = diagnostic;
     let lastLivePose: CaptureState | undefined;
     void enroll(video.current, active.signal, next => {
       if (active.signal.aborted) return;
@@ -79,7 +92,7 @@ export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onR
       else if (next.phase !== "checking") lastLivePose = undefined;
       setDepartingRing(next.phase === "checking" && !next.cameraReady ? lastLivePose : undefined);
       setState(next);
-    }).then(outcome => {
+    }, diagnostic).then(outcome => {
       if (active.signal.aborted) return;
       enrollmentFinished.current = outcome !== "pending";
       if (outcome === "completed") { setAllSet(true); return; }
@@ -91,6 +104,7 @@ export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onR
       setState({ phase: outcome === "pending" ? "pending" : "complete", title, hint: "", progress: outcome === "pending" ? 1 : 0, cameraReady: false });
     }).catch(error => {
       if (active.signal.aborted) return;
+      diagnostic?.fail(error);
       active.abort();
       logCaptureFailure(error);
       setState(captureFailure(error));

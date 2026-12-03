@@ -7,7 +7,8 @@ const environments = Object.keys(ENVIRONMENTS) as ProtocolEnvironment[];
 /** Every URL an environment's build may contact. */
 function urls(environment: ProtocolEnvironment): string[] {
   const config = ENVIRONMENTS[environment];
-  return [config.appOrigin, config.signupServiceOrigin, ...config.connectSrc, ...(config.selfieEnrollment ? [config.selfieEnrollment.endpoint] : [])];
+  return [config.appOrigin, config.signupServiceOrigin, ...config.connectSrc, ...(config.selfieEnrollment ? [config.selfieEnrollment.endpoint] : []),
+    ...(config.debugReports ? [config.debugReports.apiOrigin, config.debugReports.uploadOrigin] : [])];
 }
 
 const STAGING_HOSTS = [
@@ -51,6 +52,23 @@ test("each environment's CSP allows exactly its own services", () => {
     expect(connectSrc).toContain(signupOrigin);
     expect(connectSrc).not.toContain(ENVIRONMENTS[other].signupServiceOrigin);
   }
+});
+
+test("debug report uploads reach only their environment's presign API and bucket", () => {
+  const staging = securityHeaders("staging")["Content-Security-Policy"];
+  expect(ENVIRONMENTS.staging.debugReports).toEqual({
+    apiOrigin: "https://app.stage.orb.worldcoin.org",
+    uploadOrigin: "https://wld-ml-face-auth-debug-reports-eu-central-1-stage.s3.eu-central-1.amazonaws.com",
+  });
+  for (const origin of Object.values(ENVIRONMENTS.staging.debugReports!)) {
+    expect(origin).toBe(new URL(origin).origin);
+    expect(staging).toContain(` ${origin}`);
+  }
+  // Production uploads stay off, so its CSP allows neither host.
+  expect(ENVIRONMENTS.production.debugReports).toBeNull();
+  const production = securityHeaders("production")["Content-Security-Policy"];
+  expect(production).not.toContain("orb.worldcoin.org");
+  expect(production).not.toContain("amazonaws.com");
 });
 
 test("TEE policies, when enabled, use wss and full SHA-384 measurements", () => {

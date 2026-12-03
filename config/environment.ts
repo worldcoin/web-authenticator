@@ -2,6 +2,8 @@ export type ProtocolEnvironment = "staging" | "production";
 export const WALLET_REGIONS = ["us", "eu", "ap"] as const;
 export type WalletRegion = typeof WALLET_REGIONS[number];
 
+export type DebugReportUploadConfig = Readonly<{ apiOrigin: string; uploadOrigin: string }>;
+
 /** A reviewed `worldcoin/tee-apps` selfie-enrollment client release policy. */
 export interface SelfieEnrollmentPolicy {
   /** `wss://` endpoint of the attested enrollment service. */
@@ -19,6 +21,8 @@ export interface EnvironmentConfig {
   readonly signupServiceOrigin: string;
   /** Origins the page may connect to besides 'self'; becomes CSP `connect-src`. */
   readonly connectSrc: readonly string[];
+  /** Presign API and bucket origins, or null while debug uploads are disabled. */
+  readonly debugReports: DebugReportUploadConfig | null;
   /** Attested selfie-enrollment TEE policy, or null while extraction is off for this environment. */
   readonly selfieEnrollment: SelfieEnrollmentPolicy | null;
   /** Builds in the PoseGuard capture diagnostics panel, which keeps the captured face images in browser memory. */
@@ -57,6 +61,10 @@ export const ENVIRONMENTS: Readonly<Record<ProtocolEnvironment, EnvironmentConfi
     // Source: world-id-deploy/developer-portal/stacks/web/parameters.ts.
     rpRegistry: "0x37d2462fE7B4a07987263AAd062C6593C4f567b9",
     signupServiceOrigin: "https://app.stage.face.worldcoin.org",
+    debugReports: {
+      apiOrigin: "https://app.stage.orb.worldcoin.org",
+      uploadOrigin: "https://wld-ml-face-auth-debug-reports-eu-central-1-stage.s3.eu-central-1.amazonaws.com",
+    },
     connectSrc: Object.freeze([
       "https://gateway.id-infra.worldcoin.dev",
       ...WALLET_REGIONS.map(region => indexerOrigin("staging", region)),
@@ -76,6 +84,8 @@ export const ENVIRONMENTS: Readonly<Record<ProtocolEnvironment, EnvironmentConfi
     appOrigin: "https://web.world.org",
     rpRegistry: "0xD9A213A92Bca460D56cDbBF4d775b48fB5925BbC",
     signupServiceOrigin: "https://app.face.worldcoin.org",
+    // Off until the presign route accepts this origin.
+    debugReports: null,
     connectSrc: Object.freeze([
       "https://gateway.id-infra.world.org",
       ...WALLET_REGIONS.map(region => indexerOrigin("production", region)),
@@ -92,12 +102,13 @@ export const APP_ORIGINS = Object.freeze({
   production: ENVIRONMENTS.production.appOrigin,
 } as const);
 
-/** CSP `connect-src` sources for one environment, including its TEE endpoint when enabled. */
+/** CSP `connect-src` sources for one environment, including its TEE endpoint and debug report hosts when enabled. */
 export function connectSources(environment: ProtocolEnvironment): readonly string[] {
   const config = ENVIRONMENTS[environment];
   const endpoint = config.selfieEnrollment ? new URL(config.selfieEnrollment.endpoint) : undefined;
   const tee = endpoint ? [`${endpoint.protocol}//${endpoint.host}`] : [];
-  return [...SHARED_CONNECT_SRC, ...config.connectSrc, config.signupServiceOrigin, ...tee];
+  const debugReportOrigins = config.debugReports ? [config.debugReports.apiOrigin, config.debugReports.uploadOrigin] : [];
+  return [...SHARED_CONNECT_SRC, ...config.connectSrc, config.signupServiceOrigin, ...tee, ...debugReportOrigins];
 }
 
 export function parseAppEnvironment(value: unknown): ProtocolEnvironment {

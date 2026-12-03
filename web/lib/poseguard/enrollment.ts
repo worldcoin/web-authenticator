@@ -5,6 +5,7 @@ import { currentProtocolEnvironment } from "../environment";
 import { EnrollmentCaptureSchema, validateEnrollmentCapture } from "../enrollment-contract";
 import { logPoseGuardEvent, logPoseGuardStep } from "../flow-logging";
 import { INITIAL_CAPTURE_STATE, type CaptureState } from "../selfie-capture";
+import type { SelfieCheckDiagnosticAttempt } from "../selfie-check-debug-report";
 import { pollEnrollment, SignupServiceError, submitEnrollment, type EnrollmentReceipt, type EnrollmentResult } from "../signup-service";
 import { WalletOpenError } from "../wallet-errors";
 import type { WalletKit } from "../walletkit";
@@ -24,6 +25,7 @@ export type RunPoseGuard = (
   video: HTMLVideoElement,
   signal: AbortSignal,
   update: (state: CaptureState) => void,
+  diagnostic?: SelfieCheckDiagnosticAttempt,
 ) => Promise<PoseGuardOutcome>;
 
 /** The environment's Selfie Check issuer, or undefined where none is configured. */
@@ -68,14 +70,14 @@ export function holdingBusy(
   const settle = () => { clearTimeout(expiry); clearInterval(check); };
   const unhold = () => { settle(); release?.(); release = undefined; };
   onAbort(walletSignal, unhold);
-  return async (video, signal, update) => {
+  return async (video, signal, update, diagnostic) => {
     settle();
     release ??= await holdBusy();
     // Read in `finally` if `hasUnresolvedSubmission()` throws in `catch`; the rule misses that path.
     // eslint-disable-next-line no-useless-assignment
     let keep = false;
     try {
-      const outcome = await enroll(video, signal, update);
+      const outcome = await enroll(video, signal, update, diagnostic);
       keep = outcome === "pending";
       if (outcome === "completed") await finish(signal, update);
       return outcome;
@@ -109,7 +111,7 @@ export function createPoseGuardEnrollment(
   let saved = false;
   let savePromise: Promise<void> | undefined;
   let inFlight = false;
-  const run: RunPoseGuard = async (video, viewSignal, update) => {
+  const run: RunPoseGuard = async (video, viewSignal, update, diagnostic) => {
     if (inFlight) throw new Error("A PoseGuard attempt is already running.");
     inFlight = true;
     const signal = AbortSignal.any([viewSignal, walletSignal]);
@@ -123,13 +125,15 @@ export function createPoseGuardEnrollment(
       }
       if (savePromise) {
         update(checking());
-        return await waitForSave(savePromise, signal);
+        diagnostic?.enter("credential_store");
+        return await waitForSave(savePromise, signal, diagnostic);
       }
       if (!submitted) {
         const { capture, identity, blindingFactor } =
-          await capturePoseGuard(wallet, issuer.policy, video, signal, update, prepareCamera, indexerSyncDelays);
+          await capturePoseGuard(wallet, issuer.policy, video, signal, update, prepareCamera, indexerSyncDelays, diagnostic);
         try {
           signal.throwIfAborted();
+          diagnostic?.enter("enrollment_submit");
           update(checking());
           // Keep the capture ID even if the server accepted the PUT and the response was lost.
           const pending = submitted = { receipt: identity, factor: blindingFactor };
@@ -144,16 +148,23 @@ export function createPoseGuardEnrollment(
       }
 
       update(checking());
+      diagnostic?.enter("enrollment_poll");
       try {
         const { receipt, factor } = submitted;
         const result = await pollEnrollment(receipt, signupOptions);
         if (result.state !== "completed") {
           // A failed capture can be retaken. A duplicate face stays one, so its result is kept.
-          if (result.state === "failed") submitted = undefined;
-          else duplicate = true;
+          if (result.state === "failed") {
+            submitted = undefined;
+            diagnostic?.finish({ type: "failed", reason: "enrollment_failed" });
+          } else {
+            duplicate = true;
+            diagnostic?.finish({ type: "rejected", reason: "not_unique" });
+          }
           return result.state;
         }
         const { credential } = result;
+        diagnostic?.enter("credential_store");
         // The write can outlive the wait and owns the credential bytes until it settles.
         savePromise = (async () => {
           try {
@@ -166,9 +177,12 @@ export function createPoseGuardEnrollment(
             credential.fill(0);
           }
         })();
-        return await waitForSave(savePromise, signal);
+        return await waitForSave(savePromise, signal, diagnostic);
       } catch (error) {
-        if (error instanceof SignupServiceError && error.code === "polling_timeout") return "pending";
+        if (error instanceof SignupServiceError && error.code === "polling_timeout") {
+          diagnostic?.finish({ type: "pending", reason: "enrollment_pending" });
+          return "pending";
+        }
         throw error;
       }
     } finally {
@@ -178,14 +192,17 @@ export function createPoseGuardEnrollment(
 
   return Object.assign(run, { hasUnresolvedSubmission: () => submitted !== undefined && !saved && !duplicate });
 
-  async function waitForSave(operation: Promise<void>, signal: AbortSignal): Promise<"completed" | "pending"> {
+  async function waitForSave(operation: Promise<void>, signal: AbortSignal, diagnostic?: SelfieCheckDiagnosticAttempt): Promise<"completed" | "pending"> {
     const timeout = AbortSignal.timeout(30_000);
     try {
       await abortable(operation, AbortSignal.any([signal, timeout]));
       return "completed";
     } catch (error) {
       signal.throwIfAborted();
-      if (timeout.aborted && error === timeout.reason) return "pending";
+      if (timeout.aborted && error === timeout.reason) {
+        diagnostic?.finish({ type: "pending", reason: "credential_store_pending" });
+        return "pending";
+      }
       savePromise = undefined;
       throw error;
     }
@@ -200,9 +217,11 @@ async function capturePoseGuard(
   update: (state: CaptureState) => void,
   prepareCamera: typeof preparePoseGuardCamera,
   indexerSyncDelays: readonly number[],
+  diagnostic?: SelfieCheckDiagnosticAttempt,
 ) {
   signal.throwIfAborted();
   update({ ...INITIAL_CAPTURE_STATE, title: "Getting ready", hint: "" });
+  diagnostic?.enter("credential_prepare");
   const { sub, blindingFactor } = await logPoseGuardStep("prepare_credential", () =>
     prepareEnrollmentCredential(wallet, signal, update, indexerSyncDelays));
   const custody = await abortable(crypto.subtle.generateKey({ name: "X25519" }, false, ["deriveBits"]), signal);
@@ -210,6 +229,7 @@ async function capturePoseGuard(
   const publicKey = new Uint8Array(await abortable(crypto.subtle.exportKey("raw", custody.publicKey), signal));
 
   // Bound permission and model startup separately from the enclave's capture window.
+  diagnostic?.enter("camera");
   update({ ...INITIAL_CAPTURE_STATE, title: "Getting ready", hint: "" });
   const start = AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
   const cameraScope = new AbortController();
@@ -221,6 +241,7 @@ async function capturePoseGuard(
   const diagnostics = import.meta.env.POSEGUARD_DIAGNOSTICS ? recordCaptureAttempt() : undefined;
   const enrollmentSignal = AbortSignal.any([signal, AbortSignal.timeout(180_000)]);
   try {
+    diagnostic?.enter("poseguard");
     update({ phase: "checking", title: "Getting ready", hint: "", progress: 0, cameraReady: true });
     const requestedAt = performance.now();
     const operation = wallet.enrollSelfieWithPoseGuard(
@@ -247,7 +268,7 @@ async function capturePoseGuard(
     enrollmentSignal.throwIfAborted();
     if (result.status !== "success") {
       diagnostics?.rejected(result);
-      throw teeRejection(result);
+      throw teeRejection(result, diagnostic);
     }
     diagnostics?.accepted();
     if (!images) throw new Error("WalletKit finished before collecting the PoseGuard captures.");
@@ -311,12 +332,18 @@ function indexerSyncPending(error: unknown): "invalid_leaf_index" | "locked" | u
   if (/"code"\s*:\s*"locked"/.test(body) && /"message"\s*:\s*"Insertion is still pending\."/.test(body)) return "locked";
 }
 
-function teeRejection(result: SelfieCaptureFailure): Error {
+function teeRejection(result: SelfieCaptureFailure, diagnostic?: SelfieCheckDiagnosticAttempt): Error {
   if (result.reason === "challenge") {
     const step = result.index + 2;
+    diagnostic?.finish({
+      type: "rejected",
+      reason: result.challengeReason === "quality_rejected" ? "quality_rejected" : "challenge_rejected",
+      step: [2, 3, 4][result.index],
+    });
     logPoseGuardEvent("poseguard_rejected", { step, reason: result.challengeReason });
     return new Error(`Capture rejected at step ${step}. Try again.`);
   }
+  diagnostic?.finish({ type: "rejected", reason: result.reason === "quality_rejected" ? "quality_rejected" : "poseguard_rejected" });
   logPoseGuardEvent("poseguard_rejected", { reason: result.reason });
   if (result.reason === "quality_rejected") {
     return new Error("Center frame failed the quality check. Keep your face in view and try again.");
