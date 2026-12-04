@@ -39,8 +39,6 @@ export async function captureAnalyticsEvent<Event extends AnalyticsEventName>(
         partner_session_id: id,
         $session_id: id,
         drop_session_and_geo: true,
-        // TODO: Have app-backend-rest preserve this flag when forwarding these events.
-        $process_person_profile: false,
       },
     };
     const choice = await consentClient.read().catch(() => "unset" as const);

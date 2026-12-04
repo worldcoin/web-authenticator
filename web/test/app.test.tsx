@@ -187,7 +187,6 @@ test.each([
             partner_session_id: id,
             $session_id: id,
             drop_session_and_geo: true,
-            $process_person_profile: false,
           },
         }],
       });
