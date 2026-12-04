@@ -1,8 +1,8 @@
 import type { PoseObservation, PoseWorkerRequest, PoseWorkerResponse } from "./types";
 
 export interface PoseDetector {
-  /** Takes ownership of the bitmap, including on rejection. */
-  analyze(frame: ImageBitmap, timestamp: number): Promise<PoseObservation | null>;
+  /** Takes ownership of the bitmap, including on rejection. `occlusion` also runs FaceEngine's occlusion model. */
+  analyze(frame: ImageBitmap, timestamp: number, occlusion?: boolean): Promise<PoseObservation | null>;
 }
 
 export function openPoseDetector(signal: AbortSignal): Promise<PoseDetector> {
@@ -34,7 +34,7 @@ export function openPoseDetector(signal: AbortSignal): Promise<PoseDetector> {
       if (data.type === "ready" && !ready) {
         ready = true;
         resolve({
-          analyze(frame, timestamp) {
+          analyze(frame, timestamp, occlusion = false) {
             if (stopped || pending) {
               frame.close();
               return Promise.reject(signal.reason ?? new Error("The head-pose detector is unavailable."));
@@ -42,7 +42,7 @@ export function openPoseDetector(signal: AbortSignal): Promise<PoseDetector> {
             return new Promise((resolveFrame, rejectFrame) => {
               pending = { resolve: resolveFrame, reject: rejectFrame };
               timer = setTimeout(fail, 8_000);
-              try { worker.postMessage({ type: "analyze", frame, timestamp } satisfies PoseWorkerRequest, [frame]); }
+              try { worker.postMessage({ type: "analyze", frame, timestamp, occlusion } satisfies PoseWorkerRequest, [frame]); }
               catch { frame.close(); fail(); }
             });
           },
