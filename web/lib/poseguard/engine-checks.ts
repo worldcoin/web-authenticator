@@ -2,7 +2,7 @@ import { ENGINE_FRAMING_V1 } from "../rgbnet";
 import type { PoseObservation } from "./types";
 
 /**
- * The TEE worker's (v0.3.0) PoseGuard selfie pose and illumination checks, in FaceEngine signs (positive pitch points up).
+ * The TEE worker's (v0.3.0) PoseGuard selfie pose, illumination and occlusion checks, in FaceEngine signs (positive pitch points up).
  * The TEE stays authoritative; the dev diagnostics check captured frames against these.
  */
 export const ENGINE_POSE_V1 = Object.freeze({
@@ -13,6 +13,41 @@ export const ENGINE_POSE_V1 = Object.freeze({
 });
 
 export const ENGINE_ILLUMINATION_V1 = Object.freeze({ minMean: 40, maxMean: 200, maxVariance: 0.08 });
+
+// OcclusionModelValidator on the central frame. Sunglasses detection is off (exposure threshold 1.0), so a
+// glasses failure is always reported as glasses, and hair never fails.
+export const ENGINE_OCCLUSION_V1 = Object.freeze({ minUnoccluded: 0.05, maxGlasses: 0.6, maxMask: 0.6, maxOther: 0.35, maxHair: 1 });
+// OcclusionModel's crop: the face box widened by this fraction of its size on every side, then clipped to the image.
+const OCCLUSION_CROP_PADDING = 0.2;
+
+/** OcclusionModel's five independent probabilities, in the model's output order. */
+export type OcclusionScores = { unoccluded: number; glasses: number; mask: number; other: number; hair: number };
+export type Occlusion = "glasses" | "mask" | "other" | "hair";
+
+/** OcclusionModelValidator: a face clear enough passes outright; otherwise the first occlusion over its limit fails it. */
+export function occlusionFailure(scores: OcclusionScores): Occlusion | undefined {
+  const { minUnoccluded, maxGlasses, maxMask, maxOther, maxHair } = ENGINE_OCCLUSION_V1;
+  if (scores.unoccluded > minUnoccluded) return;
+  if (scores.glasses > maxGlasses) return "glasses";
+  if (scores.mask > maxMask) return "mask";
+  if (scores.other > maxOther) return "other";
+  if (scores.hair > maxHair) return "hair";
+}
+
+/**
+ * SubjectFace::crop_face for the occlusion model: pixel bounds [x0, y0, x1, y1). FaceEngine computes them in f32
+ * and truncates, so the steps here round to f32 in the same order.
+ */
+export function occlusionCrop(box: Pick<PoseObservation, "left" | "top" | "right" | "bottom">, width: number, height: number) {
+  const f = Math.fround;
+  const padX = f(OCCLUSION_CROP_PADDING * f(f(f(box.right) - f(box.left)) * width));
+  const padY = f(OCCLUSION_CROP_PADDING * f(f(f(box.bottom) - f(box.top)) * height));
+  const edge = (value: number, size: number, pad: number) => Math.trunc(f(f(f(value) * size) + pad));
+  return [
+    Math.max(edge(box.left, width, -padX), 0), Math.max(edge(box.top, height, -padY), 0),
+    Math.min(edge(box.right, width, padX), width), Math.min(edge(box.bottom, height, padY), height),
+  ] as const;
+}
 
 export type EnginePose = { pitch: number; yaw: number; roll: number };
 export type EngineTarget = { pitch: number; yaw: number };

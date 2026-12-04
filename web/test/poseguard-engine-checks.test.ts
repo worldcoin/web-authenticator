@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { engineChecks, eyeRoll, faceIllumination } from "../lib/poseguard/engine-checks";
+import { engineChecks, eyeRoll, faceIllumination, occlusionCrop, occlusionFailure } from "../lib/poseguard/engine-checks";
 import type { PoseObservation } from "../lib/poseguard/types";
 
 const centred: PoseObservation = { yaw: 0, pitch: 0, roll: 0, left: 0.2, right: 0.8, top: 0.2, bottom: 0.8 };
@@ -9,6 +9,25 @@ test("measures roll like FaceEngine: level eyes are 0° and a mirrored image is 
   expect(eyeRoll([0.4, 0.4, 0.6, 0.4])).toBe(0);
   expect(eyeRoll([0.4, 0.4, 0.6, 0.6])).toBeCloseTo(45);
   expect(Math.abs(eyeRoll([0.6, 0.4, 0.4, 0.4]))).toBe(180);
+});
+
+test.each([
+  { label: "a clear face, whatever else scores high", scores: { unoccluded: 0.06, glasses: 0.99, mask: 0.99, other: 0.99 }, failure: undefined },
+  { label: "glasses over 0.6", scores: { unoccluded: 0.05, glasses: 0.61 }, failure: "glasses" },
+  { label: "glasses at 0.6", scores: { unoccluded: 0.05, glasses: 0.6 }, failure: undefined },
+  { label: "a mask over 0.6", scores: { unoccluded: 0, mask: 0.61 }, failure: "mask" },
+  { label: "another occlusion over 0.35", scores: { unoccluded: 0, other: 0.36 }, failure: "other" },
+  { label: "glasses before a mask", scores: { unoccluded: 0, glasses: 0.9, mask: 0.9 }, failure: "glasses" },
+  { label: "hair, which never fails", scores: { unoccluded: 0, hair: 1 }, failure: undefined },
+] as const)("occlusion follows FaceEngine's OcclusionModelValidator: $label", ({ scores, failure }) => {
+  expect(occlusionFailure({ glasses: 0, mask: 0, other: 0, hair: 0, ...scores })).toBe(failure);
+});
+
+test("crops the occlusion input like FaceEngine: 20 % padding on each side in f32, truncated, then clipped", () => {
+  // In f32, 0.2 × 100 − 0.2 × 0.6 × 100 is 7.999999, which FaceEngine truncates to 7.
+  expect(occlusionCrop(centred, 100, 100)).toEqual([7, 7, 92, 92]);
+  // 0.05 × 101 − 0.2 × 0.5 × 101 = −5.05 truncates to −5, then clips to 0.
+  expect(occlusionCrop({ left: 0.05, top: 0.3, right: 0.55, bottom: 0.7 }, 101, 50)).toEqual([0, 11, 65, 39]);
 });
 
 test("computes the face box's grey mean and histogram variance", () => {

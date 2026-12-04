@@ -4,7 +4,7 @@ import { logPoseGuardEvent, logPoseGuardStep } from "../flow-logging";
 import { CAPTURE_HOLD_DURATION_MS_V1 } from "../hold-steady-progress";
 import { isFaceTooSmall } from "../rgbnet";
 import { grabFrame, type CaptureState } from "../selfie-capture";
-import type { EngineTarget } from "./engine-checks";
+import { occlusionFailure, type EngineTarget } from "./engine-checks";
 import type { ImageSize, PoseGate, PoseGuardImages, PoseGuardPrompt, PoseObservation, PoseTarget } from "./types";
 import { openPoseDetector } from "./worker";
 
@@ -19,6 +19,12 @@ const PoseGuardPromptSchema = z.object({
   }).refine(target => target.targetPitch !== 0 || target.targetYaw !== 0)).length(3),
   captureTimeoutMs: z.number().min(1),
 });
+// Replaces the step's instruction while the frame fails for one of these reasons.
+const GATE_TITLES: Partial<Record<PoseGate, string>> = {
+  too_small: "Move closer",
+  glasses: "Take your glasses off",
+  occluded: "Keep your face clear",
+};
 const DIRECTIONS = ["right", "up and right", "up", "up and left", "left", "down and left", "down", "down and right"];
 
 export interface PoseFrame {
@@ -89,7 +95,8 @@ export async function preparePoseGuardCamera(video: HTMLVideoElement, signal: Ab
     return {
       close,
       signal: active,
-      async readFrame(signal: AbortSignal): Promise<PoseFrame> {
+      /** `occlusion` also measures FaceEngine's occlusion scores, which only the central frame needs. */
+      async readFrame(signal: AbortSignal, occlusion = false): Promise<PoseFrame> {
         while (video.readyState < 2 || video.currentTime === lastVideoTime) await pause(75, signal);
         signal.throwIfAborted();
         lastVideoTime = video.currentTime;
@@ -102,7 +109,7 @@ export async function preparePoseGuardCamera(video: HTMLVideoElement, signal: Ab
             if (signal.aborted) { bitmap.close(); signal.throwIfAborted(); }
             return bitmap;
           }), signal);
-          const observed = await abortable(detector.analyze(bitmap, timestamp), signal);
+          const observed = await abortable(detector.analyze(bitmap, timestamp, occlusion), signal);
           const stale = performance.now() - timestamp > SAMPLE_GAP_MS;
           return {
             timestamp,
@@ -130,7 +137,7 @@ export async function preparePoseGuardCamera(video: HTMLVideoElement, signal: Ab
 export async function collectPoseGuardImages(
   issuedPrompt: PoseGuardPrompt,
   signal: AbortSignal,
-  readFrame: (signal: AbortSignal) => Promise<PoseFrame>,
+  readFrame: (signal: AbortSignal, occlusion?: boolean) => Promise<PoseFrame>,
   update: (state: CaptureState) => void,
   observer?: PoseGuardCaptureObserver,
 ): Promise<PoseGuardImages> {
@@ -163,7 +170,7 @@ export async function collectPoseGuardImages(
       // Paint each new target before looking for a matching frame.
       await pause(75, active);
       while (accepted.length === completed) {
-        const frame = await readFrame(active);
+        const frame = await readFrame(active, !target);
         try {
           active.throwIfAborted();
           if (frame.timestamp <= lastTimestamp || frame.timestamp - lastTimestamp > SAMPLE_GAP_MS) alignedSince = undefined;
@@ -208,7 +215,7 @@ export async function collectPoseGuardImages(
               });
             }
           } else {
-            update({ ...phase, title: gate === "too_small" ? "Move closer" : title, phase: "framing", hint: "", progress: completed / steps.length });
+            update({ ...phase, title: GATE_TITLES[gate] ?? title, phase: "framing", hint: "", progress: completed / steps.length });
           }
         } finally {
           frame.release();
@@ -243,7 +250,11 @@ function poseGate(pose: PoseObservation | null, target: PoseTarget | null, [widt
   const yawMatches = Math.abs(yaw - (target?.yaw ?? 0)) <= (target ? 8 : 6);
   const pitchMatches = Math.abs(pitch - (target?.pitch ?? 0)) <= (target ? 8 : 10);
   if (!pitchMatches) return yawMatches ? "pitch" : "pitch_and_yaw";
-  return yawMatches ? "aligned" : "yaw";
+  if (!yawMatches) return "yaw";
+  // The TEE's OcclusionModelValidator, which runs after its head pose check. Without scores the TEE alone decides.
+  const occlusion = !target && pose.occlusion ? occlusionFailure(pose.occlusion) : undefined;
+  if (occlusion) return occlusion === "glasses" ? "glasses" : "occluded";
+  return "aligned";
 }
 
 async function encodePng(frame: HTMLCanvasElement, signal: AbortSignal): Promise<Uint8Array> {

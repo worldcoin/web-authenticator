@@ -33,6 +33,14 @@ export function logRpLookupFailure(error: unknown, environment: string) {
 	})
 }
 
+/** FaceEngine's occlusion model could not load, so only the TEE checks occlusion. Names only. */
+export function logOcclusionUnavailable(error: unknown) {
+	console.warn('face_occlusion_unavailable', {
+		dependency: 'face_engine_model_cdn',
+		name: error instanceof Error ? error.name : 'unknown_error',
+	})
+}
+
 /** A regional indexer failed the account lookup, so the wallet retried it in the US default. */
 export function logIndexerRegionFallback(failedRegion: string) {
 	console.warn('indexer_region_fallback', {
