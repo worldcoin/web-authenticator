@@ -12,7 +12,7 @@
   "include": [
     "web/vite.config.ts",
     "web/build/**/*.ts",
-    "tests/e2e/playwright.config.ts",
+    "tests/integration/playwright.config.ts",
     "scripts/**/*.ts"
   ]
 }

@@ -1,6 +1,6 @@
 import { Button } from "../design/Button";
 import { buttonStyle } from "../design/buttons";
-import { actions, centeredLayout, completionTitle, copy, detailCopy, messageBlock, screenContent } from "./styles";
+import { actions, centeredLayout, completionTitle, copy, detailCopy, messageBlock, screenContent } from "../components/styles";
 
 const MESSAGES = {
   cancelled: ["Check cancelled", "You can close this tab and return to the app."],

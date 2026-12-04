@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 const repositoryRoot = resolve(import.meta.dirname, "../..");
 
 export default defineConfig({
-  testDir: resolve(repositoryRoot, "tests/integration/browser"),
+  testDir: resolve(import.meta.dirname, "browser"),
   outputDir: resolve(repositoryRoot, "test-results"),
   fullyParallel: false,
   forbidOnly: true,
