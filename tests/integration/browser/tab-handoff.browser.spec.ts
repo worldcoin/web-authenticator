@@ -16,7 +16,7 @@ if (!("bun" in process.versions)) {
       await routeServices(context);
       const first = await tab(context);
       await first.goto("/authenticator");
-      await first.getByRole("button", { name: "Create a new World ID" }).click();
+      await first.getByRole("button", { name: "Create a World ID" }).click();
       await expect(signedIn(first)).toBeVisible({ timeout: 60_000 });
 
       const second = await tab(context);
@@ -39,7 +39,7 @@ if (!("bun" in process.versions)) {
       await routeServices(context);
       const first = await tab(context);
       await first.goto("/authenticator");
-      await first.getByRole("button", { name: "Create a new World ID" }).click();
+      await first.getByRole("button", { name: "Create a World ID" }).click();
       await expect(signedIn(first)).toBeVisible({ timeout: 60_000 });
 
       const second = await tab(context);
@@ -85,7 +85,7 @@ if (!("bun" in process.versions)) {
         } });
       });
       await first.goto("/authenticator");
-      await first.getByRole("button", { name: "Create a new World ID" }).click();
+      await first.getByRole("button", { name: "Create a World ID" }).click();
       await expect(signedIn(first)).toBeVisible({ timeout: 60_000 });
 
       const second = await tab(context);

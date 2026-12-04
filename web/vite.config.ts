@@ -51,6 +51,8 @@ export default defineConfig(({ mode }) => {
       compressedWalletKitWasm(path("./web/node_modules/@worldcoin/walletkit-web/dist/generated/walletkit.wasm")),
       cloudflareStaticHosting(environment, process.env.RELEASE_COMMIT),
     ],
+    // A literal, so builds without the diagnostics drop the panel and its recorder entirely.
+    define: { "import.meta.env.POSEGUARD_DIAGNOSTICS": JSON.stringify(ENVIRONMENTS[environment].poseGuardDiagnostics) },
     publicDir: "public",
     worker: { format: "es", plugins: () => [rejectNonProductModulesFromBrowser()] },
     // Discover ONNX before entering capture so Vite cannot reload an active camera attempt.

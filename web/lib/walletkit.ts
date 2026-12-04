@@ -1,9 +1,12 @@
 import { isCanonicalSubject } from './enrollment-contract'
+import { logIndexerRegionFallback } from './flow-logging'
+import type { WalletRegion } from "../../config/environment";
 import type { PoseGuardCapture } from "./poseguard/types";
 import type { WalletTenure } from "./tab-handoff";
 import {
 	type Authenticator,
 	type CredentialStore,
+	type EmbeddedZkArtifacts,
 	type FieldElement,
 	type InitializingAuthenticator,
 	type InitializeOptions as WorkerOptions,
@@ -16,7 +19,7 @@ export interface InitializeOptions extends WorkerOptions {
 	databaseKey: Uint8Array
 	storageId: string
 	environment: 'staging' | 'production'
-	region: 'us' | 'eu' | 'ap'
+	region: WalletRegion
 }
 
 const nowSeconds = () => BigInt(Math.floor(Date.now() / 1000))
@@ -30,7 +33,7 @@ export class WalletKit {
 		private readonly client: PublishedWalletKit,
 		private readonly store: CredentialStore,
 		private readonly environment: InitializeOptions['environment'],
-		private readonly region: InitializeOptions['region'],
+		private region: InitializeOptions['region'],
 		private readonly tenure?: WalletTenure
 	) {}
 
@@ -82,14 +85,14 @@ export class WalletKit {
 		const artifacts = await this.client.EmbeddedZkArtifacts.new()
 		let authenticator: Authenticator | undefined
 		try {
-			authenticator = await this.client.Authenticator.initWithDefaults(
-				seed,
-				undefined,
-				this.environment,
-				this.region,
-				artifacts,
-				this.store
-			)
+			authenticator = await this.openAuthenticator(seed, artifacts).catch(error => {
+				// The region is a guess from the device time zone. If that region's indexer cannot answer
+				// the account lookup, retry once in the US default.
+				if (this.region === 'us' || !isNetworkError(error)) throw error
+				logIndexerRegionFallback(this.region)
+				this.region = 'us'
+				return this.openAuthenticator(seed, artifacts)
+			})
 			await authenticator.initStorage(now)
 			this.authenticator = authenticator
 		} catch (error) {
@@ -98,6 +101,17 @@ export class WalletKit {
 		} finally {
 			artifacts.free()
 		}
+	}
+
+	private openAuthenticator(seed: Uint8Array, artifacts: EmbeddedZkArtifacts) {
+		return this.client.Authenticator.initWithDefaults(
+			seed,
+			undefined,
+			this.environment,
+			this.region,
+			artifacts,
+			this.store
+		)
 	}
 
 	private currentAuthenticator() {
@@ -213,4 +227,9 @@ export class WalletKit {
 			request.free()
 		}
 	}
+}
+
+/** WalletKit reports transport failures and non-success indexer responses as `NetworkError`. */
+function isNetworkError(error: unknown) {
+	return typeof error === 'object' && error !== null && 'code' in error && error.code === 'NetworkError'
 }

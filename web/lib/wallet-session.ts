@@ -12,6 +12,7 @@ import { prfBytes } from "./prf-result";
 import { isSharedRpId, rpIdForNewPasskey } from "./passkey-rp";
 import { WalletBusyElsewhereError, WalletOpenError, WalletRegistrationError, WalletStorageBusyError } from "./wallet-errors";
 import { claimWallet, walletBusyElsewhere, type WalletTenure } from "./tab-handoff";
+import { deviceWalletRegion } from "./wallet-region";
 
 const PROFILE_KEY = "world-id-wallet-v1";
 const DISPLACED_RETRY_MS = 2_000;
@@ -106,7 +107,7 @@ export async function openRequestWallet(signal: AbortSignal, progress: (message:
   // Keep the existing lock and seed ownership until activation settles, without
   // blocking camera startup or copying the seed into a second lifetime.
   const operation = openWithPasskey(AbortSignal.any([signal, controller.signal]), async (session, seed, credentialId, deadline, registerIfMissing) => {
-    account = new AccountWallet(session.client, session.store, currentProtocolEnvironment(), "us", session.tenure);
+    account = new AccountWallet(session.client, session.store, currentProtocolEnvironment(), deviceWalletRegion(), session.tenure);
     resolveOpened({
       ready,
       takenOver: session.tenure.lost,
@@ -134,7 +135,7 @@ export async function openRequestWallet(signal: AbortSignal, progress: (message:
 export async function openAuthenticator(signal: AbortSignal, progress: (message: string) => void, mode: WalletOpenMode = "either"): Promise<AccountWallet> {
   let account: AccountWallet | undefined;
   await openWithPasskey(signal, async (session, seed, credentialId, deadline, registerIfMissing) => {
-    account = new AccountWallet(session.client, session.store, currentProtocolEnvironment(), "us", session.tenure);
+    account = new AccountWallet(session.client, session.store, currentProtocolEnvironment(), deviceWalletRegion(), session.tenure);
     await openOrRegisterAuthenticator(account, seed, credentialId, deadline, progress, registerIfMissing);
   }, mode);
   if (!account) throw new WalletOpenError("The authenticator could not be opened.");
