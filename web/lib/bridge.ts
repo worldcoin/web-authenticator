@@ -1,43 +1,20 @@
 import { decodeBase64, type Connector } from './connector'
 import { RequestExpiredError } from './proof-request'
+import { InvalidResponseBodyError, readBoundedBody } from './response-body'
+
+const MAX_BRIDGE_RESPONSE_BYTES = 262_144
 
 function encode(bytes: Uint8Array<ArrayBuffer>): string {
 	let raw = ''
 	for (const byte of bytes) raw += String.fromCharCode(byte)
 	return btoa(raw)
 }
-export async function readBounded(response: Response, limit = 262144): Promise<string> {
-	const reader = response.body?.getReader()
-	if (!reader) throw new Error('The bridge returned an empty response.')
-	const chunks: Uint8Array[] = []
-	let size = 0
-	try {
-		while (true) {
-			const { value, done } = await reader.read()
-			if (done) break
-			size += value.byteLength
-			if (size > limit) {
-				await reader.cancel()
-				throw new Error('The bridge response is too large.')
-			}
-			chunks.push(value)
-		}
-	} finally {
-		reader.releaseLock()
-	}
-	const bytes = new Uint8Array(size)
-	let offset = 0
-	for (const chunk of chunks) {
-		bytes.set(chunk, offset)
-		offset += chunk.length
-	}
-	return new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-}
 export async function openBridge(connector: Connector, signal: AbortSignal) {
 	const key = await crypto.subtle.importKey('raw', connector.key, 'AES-GCM', false, ['decrypt', 'encrypt'])
 	connector.key.fill(0)
+	const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(15000)])
 	const response = await fetch(`${connector.bridgeUrl}/request/${connector.requestId}`, {
-		signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+		signal: requestSignal,
 		credentials: 'omit',
 		referrerPolicy: 'no-referrer',
 		cache: 'no-store',
@@ -46,7 +23,12 @@ export async function openBridge(connector: Connector, signal: AbortSignal) {
 	if (response.status === 404)
 		throw new RequestExpiredError('This request expired or was already consumed. Start a new request on the relying-party site.')
 	if (!response.ok) throw new Error(`Bridge request fetch failed (HTTP ${response.status}).`)
-	const wrapper = JSON.parse(await readBounded(response)) as { iv?: unknown; payload?: unknown }
+	if (!response.body) throw new Error('The bridge returned an empty response.')
+	const bytes = await readBoundedBody(response, requestSignal, MAX_BRIDGE_RESPONSE_BYTES).catch(cause => {
+		if (cause instanceof InvalidResponseBodyError) throw new Error('The bridge response is too large.', { cause })
+		throw cause
+	})
+	const wrapper = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)) as { iv?: unknown; payload?: unknown }
 	const iv = decodeBase64(wrapper.iv, 12)
 	const encrypted = decodeBase64(wrapper.payload, 196608)
 	if (iv.length !== 12 || encrypted.length < 16) throw new Error('Invalid encrypted bridge payload.')
