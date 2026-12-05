@@ -1,9 +1,9 @@
 import { abortable, pause } from './async'
 import { type EnrollmentCapture, EnrollmentCaptureSchema, validateEnrollmentCapture } from './enrollment-contract'
-import { IntegritySigningService } from './oxide-web/integrity-signing-service'
 import { assertEnrollmentChallengeLive, type WebEnrollmentChallenge } from './oxide-web/zkp-authentication'
 import { InvalidResponseBodyError, readJson } from './response-body'
 import { EnrollmentReceiptSchema, IdentityStatusSchema, type IdentityStatusResponse, SignupServiceErrorSchema, SubmissionAcceptanceSchema } from './signup-service-contract'
+import { signWebEnrollmentRequest } from './web-request-proof'
 
 export interface EnrollmentAuthorization {
 	challenge: WebEnrollmentChallenge
@@ -83,8 +83,7 @@ export async function submitEnrollment(
 	try {
 		if (body.byteLength > MAX_WEB_CAPTURE_BYTES) throw new TypeError('Enrollment upload is too large.')
 		options.signal.throwIfAborted()
-		const integritySigningService = new IntegritySigningService(options.audience)
-		const integrityHeaders = await integritySigningService.signedHeaders(url.pathname, contentType, body)
+		const requestProof = await signWebEnrollmentRequest(options.audience, url.pathname, contentType, body)
 		options.signal.throwIfAborted()
 		assertEnrollmentChallengeLive(challenge)
 		onSend?.(identity)
@@ -93,7 +92,7 @@ export async function submitEnrollment(
 			headers: {
 				'Content-Type': contentType,
 				'X-Nitro-Attestation': bundle.attestation_header,
-				...integrityHeaders,
+				'X-Web-Request-Proof': requestProof,
 			},
 			body,
 		}, 202, options))
