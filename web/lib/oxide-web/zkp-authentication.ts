@@ -1,8 +1,7 @@
 import { keccak256, stringToHex } from "viem";
 import { z } from "zod";
-import { abortable } from "../async";
 import { isCanonicalUuid } from "../enrollment-contract";
-import { InvalidResponseBodyError, readJson } from "../response-body";
+import { fetchUncredentialed, InvalidResponseBodyError, readJson } from "../response-body";
 
 // PVS uses FieldElement::from_arbitrary_raw_bytes(b"web|enrollment"): Keccak-256 >> 8.
 export const WEB_ENROLLMENT_CONTEXT = `0x${(BigInt(keccak256(stringToHex("web|enrollment"))) >> 8n).toString(16).padStart(64, "0")}`;
@@ -44,14 +43,7 @@ export class ZkpAuthentication {
 
     let response: Response;
     try {
-      response = await abortable(fetch(this.service.endpoint, {
-        method: "POST",
-        signal: deadline,
-        credentials: "omit",
-        redirect: "error",
-        cache: "no-store",
-        referrerPolicy: "no-referrer",
-      }), deadline);
+      response = await fetchUncredentialed(this.service.endpoint, { method: "POST" }, deadline);
     } catch (cause) {
       signal.throwIfAborted();
       throw challengeRequestError(timeout, cause);

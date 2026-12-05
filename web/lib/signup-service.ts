@@ -1,7 +1,7 @@
-import { abortable, pause } from './async'
+import { pause } from './async'
 import { type EnrollmentCapture, EnrollmentCaptureSchema, validateEnrollmentCapture } from './enrollment-contract'
 import { assertEnrollmentChallengeLive, type WebEnrollmentChallenge } from './oxide-web/zkp-authentication'
-import { InvalidResponseBodyError, readJson } from './response-body'
+import { fetchUncredentialed, InvalidResponseBodyError, readJson } from './response-body'
 import { EnrollmentReceiptSchema, IdentityStatusSchema, type IdentityStatusResponse, SignupServiceErrorSchema, SubmissionAcceptanceSchema } from './signup-service-contract'
 import { signWebEnrollmentRequest } from './web-request-proof'
 
@@ -171,7 +171,7 @@ async function requestJson(url: URL, init: RequestInit, expectedStatus: number, 
 	signal.throwIfAborted()
 	let responseStatus: number | undefined
 	try {
-		const response = await abortable(fetch(url, { ...init, signal, credentials: init.credentials ?? 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer' }), signal)
+		const response = await fetchUncredentialed(url, init, signal)
 		responseStatus = response.status
 		const value = await readJson(response, signal, MAX_RESPONSE_BYTES, response.status !== expectedStatus).catch(cause => {
 			if (cause instanceof InvalidResponseBodyError) return invalidResponse()
