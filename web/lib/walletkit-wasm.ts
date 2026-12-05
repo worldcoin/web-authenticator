@@ -21,7 +21,7 @@ export async function initializeWalletKitWithWasm(verifiedWasm: Blob, signal: Ab
 }
 
 /** The gzipped WASM is decompressed and checked against the build's size and digest. */
-export async function loadVerifiedWalletKitWasm(signal: AbortSignal, expected = __WALLETKIT_WASM__): Promise<Blob> {
+export async function loadWalletKitWasm(signal: AbortSignal, expected = __WALLETKIT_WASM__): Promise<Blob> {
   let wasm: Blob;
   let digest: string;
   try {

@@ -5,7 +5,7 @@ import { derivePasskeySecrets, AUTHENTICATOR_SALT, STORAGE_SALT } from './legacy
 import { registrationState, saveRegistrationState } from './wallet-persistence';
 import type { CredentialStore, WalletKit } from "@worldcoin/walletkit-web";
 import { WalletKit as AccountWallet } from "./walletkit";
-import { initializeWalletKitWithWasm, loadVerifiedWalletKitWasm } from "./walletkit-wasm";
+import { initializeWalletKitWithWasm, loadWalletKitWasm } from "./walletkit-wasm";
 import { openOrRegisterAuthenticator } from "./wallet-registration";
 import { abortable, pause } from "./async";
 import { prfBytes } from "./prf-result";
@@ -164,7 +164,7 @@ async function openWithPasskey(signal: AbortSignal, activate?: Activate, mode: W
     signal.throwIfAborted();
     const loading = new AbortController();
     const preparation: WasmPreparation = logFlowStep("walletkit.wasm_load", () =>
-      loadVerifiedWalletKitWasm(AbortSignal.any([signal, loading.signal])),
+      loadWalletKitWasm(AbortSignal.any([signal, loading.signal])),
     ).then(wasm => ({ wasm }), error => ({ error }));
     try {
       return await openWalletUnderLock(signal, activate, mode, preparation);
