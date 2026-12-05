@@ -1,5 +1,5 @@
 import type { SelfieCaptureFailure } from "@worldcoin/walletkit-web";
-import { ENVIRONMENTS, type ProtocolEnvironment, type SelfieEnrollmentPolicy } from "../../../config/environment";
+import { ENVIRONMENTS, WEB_ENROLLMENT_CHALLENGE_PATH, type ProtocolEnvironment, type SelfieEnrollmentPolicy } from "../../../config/environment";
 import { abortable, onAbort, pause } from "../async";
 import { currentProtocolEnvironment } from "../environment";
 import { EnrollmentCaptureSchema, validateEnrollmentCapture } from "../enrollment-contract";
@@ -8,6 +8,7 @@ import { INITIAL_CAPTURE_STATE, type CaptureState } from "../selfie-capture";
 import { pollEnrollment, SignupServiceError, submitEnrollment, type EnrollmentReceipt, type EnrollmentResult } from "../signup-service";
 import { WalletOpenError } from "../wallet-errors";
 import type { WalletKit } from "../walletkit";
+import { assertEnrollmentChallengeLive, fetchWebEnrollmentChallenge, WEB_ENROLLMENT_CONTEXT, type WebChallengeService } from "../web-enrollment-challenge";
 import { collectPoseGuardImages, preparePoseGuardCamera } from "./capture";
 import { recordCaptureAttempt } from "./diagnostics";
 import type { PoseGuardImages } from "./types";
@@ -16,7 +17,12 @@ import type { PoseGuardImages } from "./types";
 const INDEXER_SYNC_DELAYS_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 8_000, 8_000, 8_000, 8_000];
 
 /** Where a Selfie Check is enrolled: the attested enclave and the service that issues the credential. */
-export type SelfieIssuer = { policy: SelfieEnrollmentPolicy; endpoint: string };
+export type SelfieIssuer = {
+  policy: SelfieEnrollmentPolicy;
+  endpoint: string;
+  audience: string;
+  challenge: WebChallengeService;
+};
 
 export type PoseGuardOutcome = EnrollmentResult["state"] | "pending";
 
@@ -28,10 +34,16 @@ export type RunPoseGuard = (
 
 /** The environment's Selfie Check issuer, or undefined where none is configured. */
 export function selfieIssuer(environment: ProtocolEnvironment = currentProtocolEnvironment()): SelfieIssuer | undefined {
-  const { signupServiceOrigin, selfieEnrollment: policy } = ENVIRONMENTS[environment];
-  // The dev server proxies this path to signup-service; see `server.proxy` in web/vite.config.ts.
-  const origin = import.meta.env.DEV ? window.location.origin : signupServiceOrigin;
-  return policy ? { policy, endpoint: new URL("/api/v2/identity", origin).href } : undefined;
+  const { signupServiceOrigin, webChallengeOrigin, selfieEnrollment: policy } = ENVIRONMENTS[environment];
+  if (!policy || !webChallengeOrigin) return undefined;
+  // The dev server proxies both paths. The signed audience and challenge issuer stay upstream.
+  const local = import.meta.env.DEV ? window.location.origin : undefined;
+  return {
+    policy,
+    endpoint: new URL("/api/v2/identity", local ?? signupServiceOrigin).href,
+    audience: signupServiceOrigin,
+    challenge: { endpoint: new URL(WEB_ENROLLMENT_CHALLENGE_PATH, local ?? webChallengeOrigin).href, issuer: webChallengeOrigin },
+  };
 }
 
 /** A Selfie Check enrollment, run once per capture attempt. */
@@ -113,7 +125,7 @@ export function createPoseGuardEnrollment(
     if (inFlight) throw new Error("A PoseGuard attempt is already running.");
     inFlight = true;
     const signal = AbortSignal.any([viewSignal, walletSignal]);
-    const signupOptions = { endpoint: issuer.endpoint, signal };
+    const signupOptions = { endpoint: issuer.endpoint, audience: issuer.audience, signal };
     try {
       signal.throwIfAborted();
       if (saved) {
@@ -126,20 +138,23 @@ export function createPoseGuardEnrollment(
         return await waitForSave(savePromise, signal);
       }
       if (!submitted) {
-        const { capture, identity, blindingFactor } =
-          await capturePoseGuard(wallet, issuer.policy, video, signal, update, prepareCamera, indexerSyncDelays);
+        const { capture, blindingFactor, authorization } =
+          await capturePoseGuard(wallet, issuer, video, signal, update, prepareCamera, indexerSyncDelays);
         try {
           signal.throwIfAborted();
           update(checking());
-          // Keep the capture ID even if the server accepted the PUT and the response was lost.
-          const pending = submitted = { receipt: identity, factor: blindingFactor };
-          // The issuer accepts the attested capture on its own; it asks for no ownership proof.
-          pending.receipt = await logPoseGuardStep("signup_submit", () => submitEnrollment(capture, "staging", signupOptions));
+          const receipt = await logPoseGuardStep("signup_submit", () => submitEnrollment(capture, authorization, signupOptions, receipt => {
+            // Keep the capture ID even if the server accepted the PUT and the response was lost.
+            submitted = { receipt, factor: blindingFactor };
+          }));
+          submitted = { receipt, factor: blindingFactor };
         } catch (error) {
           if (!signal.aborted && (error instanceof TypeError ||
             (error instanceof SignupServiceError && error.status !== undefined &&
               error.status >= 400 && error.status < 500 && error.status !== 408))) submitted = undefined;
           throw error;
+        } finally {
+          authorization.proofCbor.fill(0);
         }
       }
 
@@ -194,7 +209,7 @@ export function createPoseGuardEnrollment(
 
 async function capturePoseGuard(
   wallet: WalletKit,
-  policy: SelfieEnrollmentPolicy,
+  issuer: SelfieIssuer,
   video: HTMLVideoElement,
   signal: AbortSignal,
   update: (state: CaptureState) => void,
@@ -203,26 +218,60 @@ async function capturePoseGuard(
 ) {
   signal.throwIfAborted();
   update({ ...INITIAL_CAPTURE_STATE, title: "Getting ready", hint: "" });
-  const { sub, blindingFactor } = await logPoseGuardStep("prepare_credential", () =>
-    prepareEnrollmentCredential(wallet, signal, update, indexerSyncDelays));
-  const custody = await abortable(crypto.subtle.generateKey({ name: "X25519" }, false, ["deriveBits"]), signal);
-  if (!("publicKey" in custody)) throw new Error("Could not prepare a custody key pair.");
-  const publicKey = new Uint8Array(await abortable(crypto.subtle.exportKey("raw", custody.publicKey), signal));
-
-  // Bound permission and model startup separately from the enclave's capture window.
-  update({ ...INITIAL_CAPTURE_STATE, title: "Getting ready", hint: "" });
-  const start = AbortSignal.any([signal, AbortSignal.timeout(45_000)]);
-  const cameraScope = new AbortController();
-  const camera = await abortable(prepareCamera(video, AbortSignal.any([signal, cameraScope.signal]), update), start).catch(error => {
-    cameraScope.abort(error);
-    throw error;
-  });
+  const setup = new AbortController();
+  const setupSignal = AbortSignal.any([signal, setup.signal]);
+  let openedCamera: Awaited<ReturnType<typeof preparePoseGuardCamera>> | undefined;
+  let proofCbor: Uint8Array | undefined;
+  let captureComplete = false;
   let images: PoseGuardImages | undefined;
-  const diagnostics = import.meta.env.POSEGUARD_DIAGNOSTICS ? recordCaptureAttempt() : undefined;
-  const enrollmentSignal = AbortSignal.any([signal, AbortSignal.timeout(180_000)]);
+  let diagnostics: ReturnType<typeof recordCaptureAttempt> | undefined;
   try {
+    const credential = logPoseGuardStep("prepare_credential", () => prepareEnrollmentCredential(wallet, setupSignal, update, indexerSyncDelays));
+    const challenge = logPoseGuardStep("ownership_challenge", () => fetchWebEnrollmentChallenge(issuer.challenge, setupSignal));
+    const authorizationReady = Promise.all([credential, challenge]).then(async ([{ sub, blindingFactor }, challenge]) => {
+      setupSignal.throwIfAborted();
+      assertEnrollmentChallengeLive(challenge);
+      const proofSignal = AbortSignal.any([setupSignal, AbortSignal.timeout(30_000)]);
+      const proof = await logPoseGuardStep("ownership_proof", () => abortable(
+        wallet.proveCredentialSub(challenge.nonce, WEB_ENROLLMENT_CONTEXT, blindingFactor, sub).then(bytes => {
+          if (proofSignal.aborted) {
+            bytes.fill(0);
+            proofSignal.throwIfAborted();
+          }
+          proofCbor = bytes;
+          return bytes;
+        }), proofSignal,
+      ));
+      return { challenge, proofCbor: proof };
+    });
+    // Opening the camera and detector can overlap proving once the indexer has the wallet's leaf.
+    const cameraReady = credential.then(async ({ sub, blindingFactor }) => {
+      setupSignal.throwIfAborted();
+      const custody = await abortable(crypto.subtle.generateKey({ name: "X25519" }, false, ["deriveBits"]), setupSignal);
+      if (!("publicKey" in custody)) throw new Error("Could not prepare a custody key pair.");
+      const publicKey = new Uint8Array(await abortable(crypto.subtle.exportKey("raw", custody.publicKey), setupSignal));
+      update({ ...INITIAL_CAPTURE_STATE, title: "Getting ready", hint: "" });
+      // Bound permission and model startup separately from the enclave's capture window.
+      const start = AbortSignal.any([setupSignal, AbortSignal.timeout(45_000)]);
+      const camera = await abortable(prepareCamera(video, setupSignal, update).then(camera => {
+        if (setupSignal.aborted) {
+          camera.close();
+          setupSignal.throwIfAborted();
+        }
+        openedCamera = camera;
+        return camera;
+      }), start);
+      return { camera, publicKey, sub, blindingFactor };
+    });
+    // WalletKit serializes RPCs in its worker. Start the TEE's capture window after proving.
+    const [{ camera, publicKey, sub, blindingFactor }, authorization] = await Promise.all([cameraReady, authorizationReady]);
+    camera.signal.throwIfAborted();
+    assertEnrollmentChallengeLive(authorization.challenge);
+    diagnostics = import.meta.env.POSEGUARD_DIAGNOSTICS ? recordCaptureAttempt() : undefined;
+    const enrollmentSignal = AbortSignal.any([signal, AbortSignal.timeout(180_000)]);
     update({ phase: "checking", title: "Getting ready", hint: "", progress: 0, cameraReady: true });
     const requestedAt = performance.now();
+    const { policy } = issuer;
     const operation = wallet.enrollSelfieWithPoseGuard(
       JSON.stringify({ endpoint: policy.endpoint, releases: policy.releases }),
       sub, publicKey, async (prompt, callbackSignal) => {
@@ -266,13 +315,16 @@ async function capturePoseGuard(
         walletSubjectMatches: true,
       });
     }
-    return { capture, identity, blindingFactor };
+    captureComplete = true;
+    return { capture, blindingFactor, authorization };
   } catch (error) {
     // Keeps a TEE verdict already recorded; otherwise marks where the attempt ended.
     diagnostics?.failed(error);
     throw error;
   } finally {
-    camera.close();
+    setup.abort();
+    openedCamera?.close();
+    if (!captureComplete) proofCbor?.fill(0);
     if (images) clearImages(images);
   }
 }

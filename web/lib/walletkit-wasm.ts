@@ -5,11 +5,11 @@ import { isWalletStorageBusy, WalletOpenError, WalletStorageBusyError } from "./
 const LOAD_FAILED = "The authenticator could not load its wallet engine. Check your connection and try again.";
 
 /**
- * Starts the WalletKit worker. The WASM is deployed gzipped because it exceeds the static
- * host's file size limit, so the page decompresses it and hands the worker a blob URL.
+ * Starts the WalletKit worker with an object URL for the verified WASM.
  */
-export async function initializeWalletKitFromCompressedWasm(signal: AbortSignal): Promise<WalletKit> {
-  const wasmUrl = await logFlowStep("walletkit.wasm_load", () => loadWalletKitWasm(signal));
+export async function initializeWalletKitWithWasm(verifiedWasm: Blob, signal: AbortSignal): Promise<WalletKit> {
+  signal.throwIfAborted();
+  const wasmUrl = URL.createObjectURL(verifiedWasm);
   try {
     return await logFlowStep("walletkit.worker_initialize", () => initializeWalletKit({ signal, wasmUrl }));
   } catch (cause) {
@@ -20,8 +20,8 @@ export async function initializeWalletKitFromCompressedWasm(signal: AbortSignal)
   }
 }
 
-/** Resolves to a blob URL of the decompressed WASM, checked against the build's size and digest. */
-export async function loadWalletKitWasm(signal: AbortSignal, expected = __WALLETKIT_WASM__): Promise<string> {
+/** The gzipped WASM is decompressed and checked against the build's size and digest. */
+export async function loadVerifiedWalletKitWasm(signal: AbortSignal, expected = __WALLETKIT_WASM__): Promise<Blob> {
   let wasm: Blob;
   let digest: string;
   try {
@@ -40,7 +40,7 @@ export async function loadWalletKitWasm(signal: AbortSignal, expected = __WALLET
   }
   signal.throwIfAborted();
   // The worker compiles while streaming only from a response typed as WASM.
-  return URL.createObjectURL(wasm.slice(0, wasm.size, "application/wasm"));
+  return wasm.slice(0, wasm.size, "application/wasm");
 }
 
 async function sha256Hex(bytes: ArrayBuffer): Promise<string> {

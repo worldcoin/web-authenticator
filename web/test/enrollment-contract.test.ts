@@ -1,10 +1,6 @@
 import { expect, test } from "bun:test";
-import { ENROLLMENT_CONTEXT, EnrollmentCaptureSchema, parseEnrollmentChallenge, validateEnrollmentCapture } from "../lib/enrollment-contract";
-import { CAPTURE_ID, enrollmentCapture, enrollmentChallenge } from "./fixtures/enrollment";
-
-test("enrollment context matches the proof-verification service's field element", () => {
-  expect(ENROLLMENT_CONTEXT).toBe("0x0008a52ed08c9195e9e08fd66805cd2421a53f4719ff668abcfebbcc2d2a4ed2");
-});
+import { EnrollmentCaptureSchema, validateEnrollmentCapture } from "../lib/enrollment-contract";
+import { CAPTURE_ID, enrollmentCapture } from "./fixtures/enrollment";
 
 test("v2 capture validation preserves the attested bytes, including old captures for authorized retries", () => {
   const capture = enrollmentCapture();
@@ -51,15 +47,4 @@ test("capture validation rejects noncanonical signed values rather than normaliz
   for (const attestation_header of ["", " Zg==", "Zh==", btoa("a".repeat(12_001))]) {
     expect(EnrollmentCaptureSchema.safeParse({ ...capture, attestation_header }).success).toBe(false);
   }
-});
-
-test("only a fresh enrollment-purpose challenge is accepted", () => {
-  const challenge = enrollmentChallenge();
-  expect(parseEnrollmentChallenge(challenge)).toEqual(challenge);
-  for (const invalid of [
-    null, { ...challenge, challenge_type: "teedi_migration" },
-    { ...challenge, challenge_id: "invalid" }, { ...challenge, nonce: "0x01" },
-    { ...challenge, expires_at: "tomorrow" },
-    { ...challenge, expires_at: new Date(Date.now() - 1).toISOString() },
-  ]) expect(() => parseEnrollmentChallenge(invalid)).toThrow();
 });

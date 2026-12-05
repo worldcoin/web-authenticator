@@ -5,7 +5,7 @@ import { derivePasskeySecrets, AUTHENTICATOR_SALT, STORAGE_SALT } from './legacy
 import { registrationState, saveRegistrationState } from './wallet-persistence';
 import type { CredentialStore, WalletKit } from "@worldcoin/walletkit-web";
 import { WalletKit as AccountWallet } from "./walletkit";
-import { initializeWalletKitFromCompressedWasm } from "./walletkit-wasm";
+import { initializeWalletKitWithWasm, loadVerifiedWalletKitWasm } from "./walletkit-wasm";
 import { openOrRegisterAuthenticator } from "./wallet-registration";
 import { abortable, pause } from "./async";
 import { prfBytes } from "./prf-result";
@@ -143,6 +143,7 @@ export async function openAuthenticator(signal: AbortSignal, progress: (message:
 }
 
 type Activate = (session: WalletSession, seed: Uint8Array, credentialId: string, signal: AbortSignal, registerIfMissing: boolean) => Promise<void>;
+type WasmPreparation = Promise<{ wasm: Blob } | { error: unknown }>;
 
 async function openWithPasskey(signal: AbortSignal, activate?: Activate, mode: WalletOpenMode = "either"): Promise<WalletSession> {
   if (!window.isSecureContext || typeof PublicKeyCredential === "undefined") {
@@ -160,7 +161,16 @@ async function openWithPasskey(signal: AbortSignal, activate?: Activate, mode: W
     if (mode === "create" && saved) throw new WalletOpenError("An authenticator already exists in this browser. Sign in to continue.");
     // Refuse before the passkey prompt; claimWallet checks again before taking the wallet.
     if (await walletBusyElsewhere()) throw new WalletBusyElsewhereError();
-    return openWalletUnderLock(signal, activate, mode);
+    signal.throwIfAborted();
+    const loading = new AbortController();
+    const preparation: WasmPreparation = logFlowStep("walletkit.wasm_load", () =>
+      loadVerifiedWalletKitWasm(AbortSignal.any([signal, loading.signal])),
+    ).then(wasm => ({ wasm }), error => ({ error }));
+    try {
+      return await openWalletUnderLock(signal, activate, mode, preparation);
+    } finally {
+      loading.abort();
+    }
   });
 }
 
@@ -177,7 +187,7 @@ function sharedRpFailure(rpId: string | undefined): (cause: unknown) => never {
   };
 }
 
-async function openWalletUnderLock(signal: AbortSignal, activate?: Activate, mode: WalletOpenMode = "either"): Promise<WalletSession> {
+async function openWalletUnderLock(signal: AbortSignal, activate: Activate | undefined, mode: WalletOpenMode, preparation: WasmPreparation): Promise<WalletSession> {
   signal.throwIfAborted();
   const saved = window.localStorage.getItem(PROFILE_KEY);
   let profile = saved === null ? undefined : parseWalletProfile(saved);
@@ -265,12 +275,14 @@ async function openWalletUnderLock(signal: AbortSignal, activate?: Activate, mod
     // The tab that has the wallet open stops its worker, releasing the vault's storage handle.
     const claimed = tenure = await logFlowStep("wallet.claim_tab", claimWallet);
     claimed.lost.addEventListener("abort", () => { opening.abort(claimed.lost.reason); client?.terminate(); }, { once: true });
-    client = await initializeWalletKitFromCompressedWasm(opening.signal).catch(async cause => {
+    const engine = await abortable(preparation, opening.signal);
+    if ("error" in engine) throw engine.error;
+    client = await initializeWalletKitWithWasm(engine.wasm, opening.signal).catch(async cause => {
       // A tab that just gave up the wallet, by takeover or by closing, may still be closing its
       // worker after WalletKit's own retries; give it one more chance before reporting the storage as held.
       if (!(cause instanceof WalletStorageBusyError)) throw cause;
       await pause(DISPLACED_RETRY_MS, opening.signal);
-      return initializeWalletKitFromCompressedWasm(opening.signal);
+      return initializeWalletKitWithWasm(engine.wasm, opening.signal);
     });
     const storageKeys = await client.StorageKeys.fromBytes(keys.databaseKey);
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", useLegacy && legacy ? new TextEncoder().encode(legacy.originalCredentialId) : actualId));
