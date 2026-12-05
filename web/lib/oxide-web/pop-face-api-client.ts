@@ -1,6 +1,17 @@
-import { abortable, pause } from './async'
-import { type EnrollmentCapture, EnrollmentCaptureSchema, isCanonicalUuid, validateEnrollmentCapture } from './enrollment-contract'
-import { EnrollmentReceiptSchema, IdentityStatusSchema, type IdentityStatusResponse, SignupServiceErrorSchema, SubmissionAcceptanceSchema } from './signup-service-contract'
+import { abortable, pause } from '../async'
+import {
+	type EnrollmentCapture,
+	EnrollmentCaptureSchema,
+	isCanonicalUuid,
+	validateEnrollmentCapture,
+} from './face-enrollment-contract'
+import {
+	EnrollmentReceiptSchema,
+	FaceIdentityStatusSchema,
+	type FaceIdentityStatusResponse,
+	SignupServiceErrorSchema,
+	SubmissionAcceptanceSchema,
+} from './pop-face-api-contract'
 
 export interface EnrollmentAuthorization {
 	challengeId: string
@@ -12,12 +23,6 @@ const MAX_PROOF_BYTES = 768 * 1024
 const REQUEST_TIMEOUT_MS = 10_000
 const POLLING_TIMEOUT_MS = 120_000
 const UNCONFIRMED_SUBMISSION = 'Enrollment submission could not be confirmed. Keep this capture and check its status.'
-
-export interface SignupServiceOptions {
-	/** A trusted configuration value, never a URL supplied by an enrollment response. */
-	endpoint: string
-	signal: AbortSignal
-}
 
 export interface EnrollmentReceipt {
 	sub: string
@@ -48,6 +53,108 @@ export class SignupServiceError extends Error {
 	}
 }
 
+/**
+ * Browser counterpart to Oxide's `PoPFaceApiClient`. Submits attested web
+ * captures and fetches Face identity status by credential subject.
+ *
+ * @see https://github.com/worldcoin/oxide/blob/996154744de0dc685c21968cc3d4d76d0b9afe3f/oxide/src/api/pop_face_backend_api/mod.rs#L281
+ */
+export class PoPFaceApiClient {
+	/** The trusted signup-service endpoint from the selected environment. */
+	constructor(private readonly signupEndpoint: string) {}
+
+	/** Submits once. A verified retry requires a fresh ownership proof. */
+	async sendFaceEnrollmentPayload(
+		capture: EnrollmentCapture,
+		authorization: EnrollmentAuthorization | 'staging',
+		signal: AbortSignal,
+	): Promise<EnrollmentReceipt> {
+		const parsedCapture = EnrollmentCaptureSchema.safeParse(capture)
+		if (!parsedCapture.success) throw new TypeError('Invalid TEE enrollment bundle')
+		const bundle = parsedCapture.data
+		const identity = validateEnrollmentCapture(bundle)
+		const url = endpoint(this.signupEndpoint)
+		const body = new FormData()
+		for (const field of bundle.fields) body.append(field.name, field.value)
+		if (authorization !== 'staging') {
+			if (!isCanonicalUuid(authorization.challengeId) || !(authorization.proofCbor instanceof Uint8Array) || authorization.proofCbor.byteLength === 0 || authorization.proofCbor.byteLength > MAX_PROOF_BYTES) {
+				throw new TypeError('Enrollment authorization requires a challenge UUID and a bounded, nonempty CBOR proof.')
+			}
+			body.append('world_id_challenge_id', authorization.challengeId)
+			body.append('world_id_ownership_proof', new Blob([authorization.proofCbor.slice()], { type: 'application/cbor' }), 'ownership-proof.cbor')
+		}
+		try {
+			const parsed = SubmissionAcceptanceSchema.safeParse(await requestJson(url, {
+				method: 'PUT', headers: { 'X-Nitro-Attestation': bundle.attestation_header }, body,
+			}, 202, signal))
+			if (!parsed.success) return invalidResponse()
+			return identity
+		} catch (cause) {
+			if (signal.aborted) throw signal.reason
+			if (cause instanceof SignupServiceError && cause.code === 'invalid_response' && (cause.status === undefined || cause.status === 202)) {
+				throw new SignupServiceError(
+					UNCONFIRMED_SUBMISSION,
+					cause.code, true, cause.status ?? 202, { cause },
+				)
+			}
+			throw cause
+		}
+	}
+
+	/** Waits only while processing is pending. The receipt remains usable after this wait expires. */
+	async pollEnrollment(receipt: EnrollmentReceipt, callerSignal: AbortSignal): Promise<EnrollmentResult> {
+		validateReceipt(receipt)
+		const deadline = AbortSignal.timeout(POLLING_TIMEOUT_MS)
+		const signal = AbortSignal.any([callerSignal, deadline])
+		try {
+			for (;;) {
+				const result = await this.getEnrollmentStatus(receipt, signal)
+				if (result.state !== 'pending') return result
+				await pause(1000, signal)
+			}
+		} catch (error) {
+			if (callerSignal.aborted) throw callerSignal.reason
+			if (deadline.aborted) {
+				throw new SignupServiceError('Enrollment is still pending. Resume polling with this receipt.', 'polling_timeout', true)
+			}
+			throw error
+		}
+	}
+
+	/** Polls one submitted capture; failed requests are surfaced without automatic retries. */
+	async getEnrollmentStatus(receipt: EnrollmentReceipt, signal: AbortSignal): Promise<EnrollmentStatus> {
+		validateReceipt(receipt)
+		const value = await this.getIdentityStatus(receipt.sub, signal)
+		const identity = { sub: receipt.sub, captureId: receipt.captureId }
+		if (value.deletion_status || value.status === 'UNVERIFIED') {
+			return { ...identity, state: 'failed', reason: 'identity_unavailable' }
+		}
+		const enrollment = value.enrollment_status
+		if (!enrollment) return { ...identity, state: 'pending', status: 'ENROLLMENT_IN_PROGRESS' }
+		if (enrollment.capture_id !== receipt.captureId) return invalidResponse()
+		switch (enrollment.status) {
+			case 'ENROLLMENT_IN_PROGRESS':
+				return { ...identity, state: 'pending', status: enrollment.status }
+			case 'ENROLLMENT_UNIQUE_SUCCESSFUL':
+				if (typeof enrollment.credential !== 'string') return invalidResponse()
+				return { ...identity, state: 'completed', credential: decodeBase64Bytes(enrollment.credential) }
+			case 'ENROLLMENT_NOT_UNIQUE': return { ...identity, state: 'duplicate' }
+			case 'ENROLLMENT_FAILED': return { ...identity, state: 'failed' }
+		}
+	}
+
+	/** Fetches the same identity-status DTO used by Oxide, selected by v4 subject. */
+	// TODO: Add GET auth once agreed: https://github.com/worldcoin/web-authenticator/pull/36#discussion_r4585357470
+	async getIdentityStatus(sub: string, signal: AbortSignal): Promise<FaceIdentityStatusResponse> {
+		if (!EnrollmentReceiptSchema.shape.sub.safeParse(sub).success) return invalidResponse()
+		const url = endpoint(this.signupEndpoint)
+		url.searchParams.set('sub', sub)
+		const parsed = FaceIdentityStatusSchema.safeParse(await requestJson(url, { method: 'GET' }, 200, signal))
+		if (!parsed.success) return invalidResponse()
+		return parsed.data
+	}
+}
+
 /** Fetches ownership proof for the specific capture from trusted deployment configuration. */
 export async function getEnrollmentAuthorization(
 	path: string,
@@ -64,7 +171,7 @@ export async function getEnrollmentAuthorization(
 		credentials: 'same-origin',
 		headers: { 'Content-Type': 'application/json' },
 		body: JSON.stringify(identity),
-	}, 200, { endpoint: url.href, signal })
+	}, 200, signal)
 	if (!value || typeof value !== 'object' || !('challengeId' in value) || !isCanonicalUuid(value.challengeId) ||
 		!('proofCbor' in value) || typeof value.proofCbor !== 'string' || value.proofCbor.length > Math.ceil(MAX_PROOF_BYTES / 3) * 4) {
 		return invalidResponse()
@@ -74,100 +181,9 @@ export async function getEnrollmentAuthorization(
 	return { challengeId: value.challengeId, proofCbor }
 }
 
-/** Submits once. A verified retry requires a fresh ownership proof. */
-export async function submitEnrollment(
-	capture: EnrollmentCapture,
-	authorization: EnrollmentAuthorization | 'staging',
-	options: SignupServiceOptions,
-): Promise<EnrollmentReceipt> {
-	const parsedCapture = EnrollmentCaptureSchema.safeParse(capture)
-	if (!parsedCapture.success) throw new TypeError('Invalid TEE enrollment bundle')
-	const bundle = parsedCapture.data
-	const identity = validateEnrollmentCapture(bundle)
-	const url = endpoint(options.endpoint)
-	const body = new FormData()
-	for (const field of bundle.fields) body.append(field.name, field.value)
-	if (authorization !== 'staging') {
-		if (!isCanonicalUuid(authorization.challengeId) || !(authorization.proofCbor instanceof Uint8Array) || authorization.proofCbor.byteLength === 0 || authorization.proofCbor.byteLength > MAX_PROOF_BYTES) {
-			throw new TypeError('Enrollment authorization requires a challenge UUID and a bounded, nonempty CBOR proof.')
-		}
-		body.append('world_id_challenge_id', authorization.challengeId)
-		body.append('world_id_ownership_proof', new Blob([authorization.proofCbor.slice()], { type: 'application/cbor' }), 'ownership-proof.cbor')
-	}
-	try {
-		const parsed = SubmissionAcceptanceSchema.safeParse(await requestJson(url, {
-			method: 'PUT', headers: { 'X-Nitro-Attestation': bundle.attestation_header }, body,
-		}, 202, options))
-		if (!parsed.success) return invalidResponse()
-		return identity
-	} catch (cause) {
-		if (options.signal.aborted) throw options.signal.reason
-		if (cause instanceof SignupServiceError && cause.code === 'invalid_response' && (cause.status === undefined || cause.status === 202)) {
-			throw new SignupServiceError(
-				UNCONFIRMED_SUBMISSION,
-				cause.code, true, cause.status ?? 202, { cause },
-			)
-		}
-		throw cause
-	}
-}
-
-/** Waits only while processing is pending. The receipt remains usable after this wait expires. */
-export async function pollEnrollment(receipt: EnrollmentReceipt, options: SignupServiceOptions): Promise<EnrollmentResult> {
-	validateReceipt(receipt)
-	const deadline = AbortSignal.timeout(POLLING_TIMEOUT_MS)
-	const signal = AbortSignal.any([options.signal, deadline])
-	try {
-		for (;;) {
-			const result = await getEnrollmentStatus(receipt, { ...options, signal })
-			if (result.state !== 'pending') return result
-			await pause(1000, signal)
-		}
-	} catch (error) {
-		if (options.signal.aborted) throw options.signal.reason
-		if (deadline.aborted) {
-			throw new SignupServiceError('Enrollment is still pending. Resume polling with this receipt.', 'polling_timeout', true)
-		}
-		throw error
-	}
-}
-
-/** Polls one submitted capture; failed requests are surfaced without automatic retries. */
-export async function getEnrollmentStatus(receipt: EnrollmentReceipt, options: SignupServiceOptions): Promise<EnrollmentStatus> {
-	validateReceipt(receipt)
-	const value = await getIdentityStatus(receipt.sub, options)
-	const identity = { sub: receipt.sub, captureId: receipt.captureId }
-	if (value.deletion_status || value.status === 'UNVERIFIED') {
-		return { ...identity, state: 'failed', reason: 'identity_unavailable' }
-	}
-	const enrollment = value.enrollment_status
-	if (!enrollment) return { ...identity, state: 'pending', status: 'ENROLLMENT_IN_PROGRESS' }
-	if (enrollment.capture_id !== receipt.captureId) return invalidResponse()
-	switch (enrollment.status) {
-		case 'ENROLLMENT_IN_PROGRESS':
-			return { ...identity, state: 'pending', status: enrollment.status }
-		case 'ENROLLMENT_UNIQUE_SUCCESSFUL':
-			if (typeof enrollment.credential !== 'string') return invalidResponse()
-			return { ...identity, state: 'completed', credential: decodeBase64Bytes(enrollment.credential) }
-		case 'ENROLLMENT_NOT_UNIQUE': return { ...identity, state: 'duplicate' }
-		case 'ENROLLMENT_FAILED': return { ...identity, state: 'failed' }
-	}
-}
-
-/** Fetches the same identity-status DTO used by Oxide, selected by v4 subject. */
-// TODO: Add GET auth once agreed: https://github.com/worldcoin/web-authenticator/pull/36#discussion_r4585357470
-export async function getIdentityStatus(sub: string, options: SignupServiceOptions): Promise<IdentityStatusResponse> {
-	if (!EnrollmentReceiptSchema.shape.sub.safeParse(sub).success) return invalidResponse()
-	const url = endpoint(options.endpoint)
-	url.searchParams.set('sub', sub)
-	const parsed = IdentityStatusSchema.safeParse(await requestJson(url, { method: 'GET' }, 200, options))
-	if (!parsed.success) return invalidResponse()
-	return parsed.data
-}
-
-async function requestJson(url: URL, init: RequestInit, expectedStatus: number, options: SignupServiceOptions): Promise<unknown> {
+async function requestJson(url: URL, init: RequestInit, expectedStatus: number, callerSignal: AbortSignal): Promise<unknown> {
 	const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
-	const signal = AbortSignal.any([options.signal, timeout])
+	const signal = AbortSignal.any([callerSignal, timeout])
 	signal.throwIfAborted()
 	let responseStatus: number | undefined
 	try {
@@ -186,7 +202,7 @@ async function requestJson(url: URL, init: RequestInit, expectedStatus: number, 
 		}
 		return value
 	} catch (cause) {
-		if (options.signal.aborted) throw options.signal.reason
+		if (callerSignal.aborted) throw callerSignal.reason
 		const retryableStatus = isRetryableStatus(responseStatus)
 		if (cause instanceof SignupServiceError) {
 			if (cause.status !== undefined || responseStatus === undefined) throw cause

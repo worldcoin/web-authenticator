@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { isCanonicalSubject, isCanonicalUuid } from './enrollment-contract'
+import { isCanonicalSubject, isCanonicalUuid } from './face-enrollment-contract'
 
 const receiptIdentity = {
 	sub: z.string().refine(isCanonicalSubject),
@@ -21,8 +21,12 @@ export const EnrollmentStatusSchema = z.object({
 	credential: z.string().nullish(),
 })
 
-// Same public response as Face v1 and Oxide's FaceIdentityStatusResponse.
-export const IdentityStatusSchema = z.object({
+/**
+ * The public Face identity status shared with Oxide's `FaceIdentityStatusResponse`.
+ *
+ * @see https://github.com/worldcoin/oxide/blob/996154744de0dc685c21968cc3d4d76d0b9afe3f/oxide/src/api/pop_face_backend_api/mod.rs#L102
+ */
+export const FaceIdentityStatusSchema = z.object({
 	status: z.enum(['NEW', 'VERIFIED', 'UNVERIFIED']),
 	last_successful_capture_id: z.string().nullish(),
 	enrollment_status: EnrollmentStatusSchema.nullish(),
@@ -40,4 +44,4 @@ export const SignupServiceErrorSchema = z.object({
 	retryable: z.boolean().optional(),
 })
 
-export type IdentityStatusResponse = z.infer<typeof IdentityStatusSchema>
+export type FaceIdentityStatusResponse = z.infer<typeof FaceIdentityStatusSchema>

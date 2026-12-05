@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { ENROLLMENT_CONTEXT, EnrollmentCaptureSchema, parseEnrollmentChallenge, validateEnrollmentCapture } from "../lib/enrollment-contract";
+import { ENROLLMENT_CONTEXT, EnrollmentCaptureSchema, parseEnrollmentChallenge, validateEnrollmentCapture } from "../lib/oxide-web/face-enrollment-contract";
 import { CAPTURE_ID, enrollmentCapture, enrollmentChallenge } from "./fixtures/enrollment";
 
 test("enrollment context matches the proof-verification service's field element", () => {

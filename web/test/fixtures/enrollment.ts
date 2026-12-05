@@ -1,4 +1,4 @@
-import type { EnrollmentCapture, EnrollmentChallenge } from "../../lib/enrollment-contract";
+import type { EnrollmentCapture, EnrollmentChallenge } from "../../lib/oxide-web/face-enrollment-contract";
 
 export const CAPTURE_ID = "6f9619ff-8b86-4d01-b42d-00cf4fc964ff";
 export const CHALLENGE_ID = "fc863f88-844d-4e7b-8d06-ecb993b4dfb0";
