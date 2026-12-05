@@ -1,6 +1,6 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { WEB_ENROLLMENT_CONTEXT } from '../lib/web-enrollment-challenge'
+import { WEB_ENROLLMENT_CONTEXT } from '../lib/oxide-web/zkp-authentication'
 import { WalletKit } from '../lib/walletkit'
 import type { WalletKit as PublishedWalletKit, CredentialStore } from '@worldcoin/walletkit-web'
 

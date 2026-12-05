@@ -9,6 +9,12 @@ import { abortable, onAbort, pause } from "../async";
 import { currentProtocolEnvironment } from "../environment";
 import { EnrollmentCaptureSchema, validateEnrollmentCapture } from "../enrollment-contract";
 import { logPoseGuardEvent, logPoseGuardStep } from "../flow-logging";
+import {
+  assertEnrollmentChallengeLive,
+  WEB_ENROLLMENT_CONTEXT,
+  ZkpAuthentication,
+  type WebChallengeService,
+} from "../oxide-web/zkp-authentication";
 import { INITIAL_CAPTURE_STATE, type CaptureState } from "../selfie-capture";
 import {
   pollEnrollment,
@@ -19,12 +25,6 @@ import {
 } from "../signup-service";
 import { WalletOpenError } from "../wallet-errors";
 import type { WalletKit } from "../walletkit";
-import {
-  assertEnrollmentChallengeLive,
-  fetchWebEnrollmentChallenge,
-  WEB_ENROLLMENT_CONTEXT,
-  type WebChallengeService,
-} from "../web-enrollment-challenge";
 import { collectPoseGuardImages, preparePoseGuardCamera } from "./capture";
 import { recordCaptureAttempt } from "./diagnostics";
 import type { PoseGuardImages } from "./types";
@@ -270,8 +270,9 @@ async function capturePoseGuard(
     const credentialReady = logPoseGuardStep("prepare_credential", () =>
       prepareEnrollmentCredential(wallet, setupSignal, update, indexerSyncDelays),
     );
+    const zkpAuthentication = new ZkpAuthentication(issuer.challenge);
     const challengeReady = logPoseGuardStep("ownership_challenge", () =>
-      fetchWebEnrollmentChallenge(issuer.challenge, setupSignal),
+      zkpAuthentication.getZkpAuthChallenge(setupSignal),
     );
     const authorizationReady = Promise.all([credentialReady, challengeReady]).then(async ([credential, challenge]) => {
       setupSignal.throwIfAborted();

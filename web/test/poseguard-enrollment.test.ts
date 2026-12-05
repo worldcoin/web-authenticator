@@ -4,7 +4,7 @@ import { collectPoseGuardImages, poseDirection, type PoseFrame } from "../lib/po
 import { createPoseGuardEnrollment, holdingBusy, type PoseGuardOutcome, type SelfieIssuer } from "../lib/poseguard/enrollment";
 import type { PoseGuardCapture, PoseGuardPrompt } from "../lib/poseguard/types";
 import type { WalletKit } from "../lib/walletkit";
-import { WEB_ENROLLMENT_CONTEXT } from "../lib/web-enrollment-challenge";
+import { WEB_ENROLLMENT_CONTEXT } from "../lib/oxide-web/zkp-authentication";
 import { CAPTURE_ID, CHALLENGE_ISSUER, ENROLLMENT_NONCE, enrollmentCapture, enrollmentChallengeResponse, enrollmentChallengeToken } from "./fixtures/enrollment";
 
 const prompt: PoseGuardPrompt = {

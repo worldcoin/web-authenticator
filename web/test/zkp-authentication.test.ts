@@ -1,16 +1,17 @@
 import { expect, spyOn, test } from "bun:test";
 import { WEB_ENROLLMENT_CHALLENGE_PATH } from "../../config/environment";
-import { fetchWebEnrollmentChallenge, WEB_ENROLLMENT_CONTEXT } from "../lib/web-enrollment-challenge";
+import { WEB_ENROLLMENT_CONTEXT, ZkpAuthentication } from "../lib/oxide-web/zkp-authentication";
 import { CHALLENGE_ISSUER, ENROLLMENT_NONCE, enrollmentChallengeResponse, enrollmentChallengeToken } from "./fixtures/enrollment";
 
 const challengeService = { endpoint: CHALLENGE_ISSUER + WEB_ENROLLMENT_CHALLENGE_PATH, issuer: CHALLENGE_ISSUER };
+const zkpAuthentication = new ZkpAuthentication(challengeService);
 
 test("requests an enrollment challenge and keeps the original signed token and nonce", async () => {
   const exp = Math.floor(Date.now() / 1000) + 3600;
   const token = enrollmentChallengeToken({ exp });
   const fetched = spyOn(globalThis, "fetch").mockResolvedValue(enrollmentChallengeResponse(token));
   try {
-    await expect(fetchWebEnrollmentChallenge(challengeService, new AbortController().signal)).resolves.toEqual({
+    await expect(zkpAuthentication.getZkpAuthChallenge(new AbortController().signal)).resolves.toEqual({
       token, nonce: ENROLLMENT_NONCE, expiresAt: exp,
     });
     expect(fetched.mock.calls).toEqual([[challengeService.endpoint, expect.objectContaining({
@@ -37,13 +38,13 @@ test("rejects invalid PVS envelopes and challenges before using their nonces", a
       enrollmentChallengeResponse(enrollmentChallengeToken({}, { alg: "none" })),
     ]) {
       fetched.mockResolvedValueOnce(response);
-      await expect(fetchWebEnrollmentChallenge(challengeService, signal)).rejects.toThrow("invalid enrollment challenge");
+      await expect(zkpAuthentication.getZkpAuthChallenge(signal)).rejects.toThrow("invalid enrollment challenge");
     }
     const exp = Math.floor(Date.now() / 1000) - 1;
     fetched.mockResolvedValueOnce(enrollmentChallengeResponse(enrollmentChallengeToken({ iat: exp - 3600, exp })));
-    await expect(fetchWebEnrollmentChallenge(challengeService, signal)).rejects.toThrow("enrollment challenge expired");
+    await expect(zkpAuthentication.getZkpAuthChallenge(signal)).rejects.toThrow("enrollment challenge expired");
     fetched.mockResolvedValueOnce(new Response(null, { status: 503 }));
-    await expect(fetchWebEnrollmentChallenge(challengeService, signal)).rejects.toThrow("HTTP 503");
+    await expect(zkpAuthentication.getZkpAuthChallenge(signal)).rejects.toThrow("HTTP 503");
   } finally {
     fetched.mockRestore();
   }
@@ -57,7 +58,7 @@ test("challenge reads stop when the request deadline expires", async () => {
     cancel: () => cancelled.resolve(),
   }), { status: 201, headers: { "Content-Type": "application/json" } }));
   try {
-    const result = fetchWebEnrollmentChallenge(challengeService, new AbortController().signal);
+    const result = zkpAuthentication.getZkpAuthChallenge(new AbortController().signal);
     await Bun.sleep(0);
     deadline.abort(new DOMException("Timed out", "TimeoutError"));
     await expect(result).rejects.toThrow("enrollment challenge timed out");

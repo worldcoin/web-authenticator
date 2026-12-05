@@ -1,8 +1,8 @@
 import { keccak256, stringToHex } from "viem";
 import { z } from "zod";
-import { abortable } from "./async";
-import { isCanonicalUuid } from "./enrollment-contract";
-import { InvalidResponseBodyError, readJson } from "./response-body";
+import { abortable } from "../async";
+import { isCanonicalUuid } from "../enrollment-contract";
+import { InvalidResponseBodyError, readJson } from "../response-body";
 
 // PVS uses FieldElement::from_arbitrary_raw_bytes(b"web|enrollment"): Keccak-256 >> 8.
 export const WEB_ENROLLMENT_CONTEXT = `0x${(BigInt(keccak256(stringToHex("web|enrollment"))) >> 8n).toString(16).padStart(64, "0")}`;
@@ -28,32 +28,49 @@ const payload = z.object({
   exp: z.number().int().positive(),
 });
 
-export async function fetchWebEnrollmentChallenge(service: WebChallengeService, signal: AbortSignal): Promise<WebEnrollmentChallenge> {
-  const timeout = AbortSignal.timeout(10_000);
-  const deadline = AbortSignal.any([signal, timeout]);
-  deadline.throwIfAborted();
-  let response: Response;
-  try {
-    response = await abortable(fetch(service.endpoint, {
-      method: "POST", signal: deadline, credentials: "omit", redirect: "error", cache: "no-store", referrerPolicy: "no-referrer",
-    }), deadline);
-  } catch (cause) {
-    signal.throwIfAborted();
-    throw challengeRequestError(timeout, cause);
+/**
+ * Modeled after Oxide's `ZkpAuthentication`. The web PVS endpoint returns a
+ * signed token with the nonce used by WalletKit for a WIP-103 ownership proof.
+ *
+ * @see https://github.com/worldcoin/oxide/blob/996154744de0dc685c21968cc3d4d76d0b9afe3f/oxide/src/zkp_authentication/mod.rs#L280
+ */
+export class ZkpAuthentication {
+  constructor(private readonly service: WebChallengeService) {}
+
+  async getZkpAuthChallenge(signal: AbortSignal): Promise<WebEnrollmentChallenge> {
+    const timeout = AbortSignal.timeout(10_000);
+    const deadline = AbortSignal.any([signal, timeout]);
+    deadline.throwIfAborted();
+
+    let response: Response;
+    try {
+      response = await abortable(fetch(this.service.endpoint, {
+        method: "POST",
+        signal: deadline,
+        credentials: "omit",
+        redirect: "error",
+        cache: "no-store",
+        referrerPolicy: "no-referrer",
+      }), deadline);
+    } catch (cause) {
+      signal.throwIfAborted();
+      throw challengeRequestError(timeout, cause);
+    }
+    if (response.status !== 201) {
+      void response.body?.cancel().catch(() => {});
+      throw new Error(`Could not get an enrollment challenge (HTTP ${response.status}). Try again.`);
+    }
+
+    let value: unknown;
+    try {
+      value = await readJson(response, deadline, 8192);
+    } catch (cause) {
+      signal.throwIfAborted();
+      if (cause instanceof InvalidResponseBodyError) throw invalidChallenge();
+      throw challengeRequestError(timeout, cause);
+    }
+    return parseWebEnrollmentChallenge(value, this.service.issuer);
   }
-  if (response.status !== 201) {
-    void response.body?.cancel().catch(() => {});
-    throw new Error(`Could not get an enrollment challenge (HTTP ${response.status}). Try again.`);
-  }
-  let value: unknown;
-  try {
-    value = await readJson(response, deadline, 8192);
-  } catch (cause) {
-    signal.throwIfAborted();
-    if (cause instanceof InvalidResponseBodyError) throw invalidChallenge();
-    throw challengeRequestError(timeout, cause);
-  }
-  return parseWebEnrollmentChallenge(value, service.issuer);
 }
 
 export function assertEnrollmentChallengeLive(challenge: WebEnrollmentChallenge): void {
