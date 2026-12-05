@@ -2,10 +2,15 @@ import type { SelfieCaptureFailure } from "@worldcoin/walletkit-web";
 import { ENVIRONMENTS, type ProtocolEnvironment, type SelfieEnrollmentPolicy } from "../../../config/environment";
 import { abortable, onAbort, pause } from "../async";
 import { currentProtocolEnvironment } from "../environment";
-import { EnrollmentCaptureSchema, validateEnrollmentCapture } from "../enrollment-contract";
 import { logPoseGuardEvent, logPoseGuardStep } from "../flow-logging";
+import { EnrollmentCaptureSchema, validateEnrollmentCapture } from "../oxide-web/face-enrollment-contract";
+import {
+  PoPFaceApiClient,
+  SignupServiceError,
+  type EnrollmentReceipt,
+  type EnrollmentResult,
+} from "../oxide-web/pop-face-backend-api";
 import { INITIAL_CAPTURE_STATE, type CaptureState } from "../selfie-capture";
-import { pollEnrollment, SignupServiceError, submitEnrollment, type EnrollmentReceipt, type EnrollmentResult } from "../signup-service";
 import { WalletOpenError } from "../wallet-errors";
 import type { WalletKit } from "../walletkit";
 import { collectPoseGuardImages, preparePoseGuardCamera } from "./capture";
@@ -103,6 +108,7 @@ export function createPoseGuardEnrollment(
   prepareCamera = preparePoseGuardCamera,
   indexerSyncDelays = INDEXER_SYNC_DELAYS_MS,
 ): PoseGuardEnrollment {
+  const faceApi = new PoPFaceApiClient(issuer.endpoint);
   let submitted: { receipt: EnrollmentReceipt; factor: string } | undefined;
   // The issuer's final answer for `submitted`: it issues nothing for a duplicate face.
   let duplicate = false;
@@ -113,7 +119,6 @@ export function createPoseGuardEnrollment(
     if (inFlight) throw new Error("A PoseGuard attempt is already running.");
     inFlight = true;
     const signal = AbortSignal.any([viewSignal, walletSignal]);
-    const signupOptions = { endpoint: issuer.endpoint, signal };
     try {
       signal.throwIfAborted();
       if (saved) {
@@ -134,7 +139,9 @@ export function createPoseGuardEnrollment(
           // Keep the capture ID even if the server accepted the PUT and the response was lost.
           const pending = submitted = { receipt: identity, factor: blindingFactor };
           // The issuer accepts the attested capture on its own; it asks for no ownership proof.
-          pending.receipt = await logPoseGuardStep("signup_submit", () => submitEnrollment(capture, "staging", signupOptions));
+          pending.receipt = await logPoseGuardStep("signup_submit", () =>
+            faceApi.sendFaceEnrollmentPayload(capture, "staging", signal),
+          );
         } catch (error) {
           if (!signal.aborted && (error instanceof TypeError ||
             (error instanceof SignupServiceError && error.status !== undefined &&
@@ -146,7 +153,7 @@ export function createPoseGuardEnrollment(
       update(checking());
       try {
         const { receipt, factor } = submitted;
-        const result = await pollEnrollment(receipt, signupOptions);
+        const result = await faceApi.pollEnrollment(receipt, signal);
         if (result.state !== "completed") {
           // A failed capture can be retaken. A duplicate face stays one, so its result is kept.
           if (result.state === "failed") submitted = undefined;

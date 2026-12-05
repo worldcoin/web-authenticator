@@ -1,6 +1,12 @@
 import { keccak256, stringToHex } from "viem";
 import { z } from "zod";
 
+/**
+ * Attested capture fields for the web Face API. Corresponds to the capture
+ * data Oxide sends in `FaceEnrollmentMultipartPayload`.
+ *
+ * @see https://github.com/worldcoin/oxide/blob/996154744de0dc685c21968cc3d4d76d0b9afe3f/oxide/src/api/pop_face_backend_api/mod.rs#L141
+ */
 export interface EnrollmentCapture {
   readonly fields: readonly Readonly<{ name: string; value: string }>[];
   readonly attestation_header: string;
