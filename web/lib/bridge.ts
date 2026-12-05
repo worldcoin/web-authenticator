@@ -1,6 +1,6 @@
 import { decodeBase64, type Connector } from './connector'
 import { RequestExpiredError } from './proof-request'
-import { InvalidResponseBodyError, readBoundedBody } from './response-body'
+import { fetchUncredentialed, InvalidResponseBodyError, readBoundedBody } from './response-body'
 
 const MAX_BRIDGE_RESPONSE_BYTES = 262_144
 
@@ -13,13 +13,7 @@ export async function openBridge(connector: Connector, signal: AbortSignal) {
 	const key = await crypto.subtle.importKey('raw', connector.key, 'AES-GCM', false, ['decrypt', 'encrypt'])
 	connector.key.fill(0)
 	const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(15000)])
-	const response = await fetch(`${connector.bridgeUrl}/request/${connector.requestId}`, {
-		signal: requestSignal,
-		credentials: 'omit',
-		referrerPolicy: 'no-referrer',
-		cache: 'no-store',
-		redirect: 'error',
-	})
+	const response = await fetchUncredentialed(`${connector.bridgeUrl}/request/${connector.requestId}`, {}, requestSignal)
 	if (response.status === 404)
 		throw new RequestExpiredError('This request expired or was already consumed. Start a new request on the relying-party site.')
 	if (!response.ok) throw new Error(`Bridge request fetch failed (HTTP ${response.status}).`)
@@ -49,15 +43,11 @@ export async function openBridge(connector: Connector, signal: AbortSignal) {
 				key,
 				new TextEncoder().encode(JSON.stringify(payload))
 			)
-			const response = await fetch(`${connector.bridgeUrl}/response/${connector.requestId}`, {
+			const response = await fetchUncredentialed(`${connector.bridgeUrl}/response/${connector.requestId}`, {
 				method: 'PUT',
 				headers: { 'content-type': 'application/json' },
-				credentials: 'omit',
-				referrerPolicy: 'no-referrer',
-				redirect: 'error',
 				body: JSON.stringify({ iv: encode(iv), payload: encode(new Uint8Array(encrypted)) }),
-				signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-			})
+			}, AbortSignal.any([signal, AbortSignal.timeout(15000)]))
 			if (!response.ok) throw new Error(`Bridge response upload failed (HTTP ${response.status}).`)
 		},
 	}
