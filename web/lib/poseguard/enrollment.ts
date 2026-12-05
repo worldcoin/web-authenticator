@@ -9,7 +9,7 @@ import {
   SignupServiceError,
   type EnrollmentReceipt,
   type EnrollmentResult,
-} from "../oxide-web/pop-face-api-client";
+} from "../oxide-web/pop-face-backend-api";
 import { INITIAL_CAPTURE_STATE, type CaptureState } from "../selfie-capture";
 import { WalletOpenError } from "../wallet-errors";
 import type { WalletKit } from "../walletkit";

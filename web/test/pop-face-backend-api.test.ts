@@ -3,7 +3,7 @@ import {
 	type EnrollmentReceipt,
 	PoPFaceApiClient,
 	SignupServiceError,
-} from '../lib/oxide-web/pop-face-api-client'
+} from '../lib/oxide-web/pop-face-backend-api'
 import type { EnrollmentCapture } from '../lib/oxide-web/face-enrollment-contract'
 
 const SUB = '0x123abc'

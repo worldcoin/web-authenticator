@@ -10,7 +10,12 @@ const receiptIdentity = {
 export const EnrollmentReceiptSchema = z.object(receiptIdentity)
 export const SubmissionAcceptanceSchema = z.object({})
 
-export const EnrollmentStatusSchema = z.object({
+/**
+ * The enrollment record in Oxide's `FaceEnrollmentStatusResponse`.
+ *
+ * @see https://github.com/worldcoin/oxide/blob/996154744de0dc685c21968cc3d4d76d0b9afe3f/oxide/src/api/pop_face_backend_api/mod.rs#L76
+ */
+const FaceEnrollmentStatusResponseSchema = z.object({
 	status: z.enum([
 		'ENROLLMENT_IN_PROGRESS',
 		'ENROLLMENT_UNIQUE_SUCCESSFUL',
@@ -26,10 +31,10 @@ export const EnrollmentStatusSchema = z.object({
  *
  * @see https://github.com/worldcoin/oxide/blob/996154744de0dc685c21968cc3d4d76d0b9afe3f/oxide/src/api/pop_face_backend_api/mod.rs#L102
  */
-export const FaceIdentityStatusSchema = z.object({
+export const FaceIdentityStatusResponseSchema = z.object({
 	status: z.enum(['NEW', 'VERIFIED', 'UNVERIFIED']),
 	last_successful_capture_id: z.string().nullish(),
-	enrollment_status: EnrollmentStatusSchema.nullish(),
+	enrollment_status: FaceEnrollmentStatusResponseSchema.nullish(),
 	deletion_status: z.object({
 		identity_status: z.string(),
 		deletion_request_id: z.string().nullish(),
@@ -44,4 +49,4 @@ export const SignupServiceErrorSchema = z.object({
 	retryable: z.boolean().optional(),
 })
 
-export type FaceIdentityStatusResponse = z.infer<typeof FaceIdentityStatusSchema>
+export type FaceIdentityStatusResponse = z.infer<typeof FaceIdentityStatusResponseSchema>

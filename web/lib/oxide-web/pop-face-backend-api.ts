@@ -7,13 +7,18 @@ import {
 } from './face-enrollment-contract'
 import {
 	EnrollmentReceiptSchema,
-	FaceIdentityStatusSchema,
+	FaceIdentityStatusResponseSchema,
 	type FaceIdentityStatusResponse,
 	SignupServiceErrorSchema,
 	SubmissionAcceptanceSchema,
 } from './pop-face-api-contract'
 
-export interface EnrollmentAuthorization {
+/**
+ * The challenge UUID and CBOR proof in Oxide's `WorldIdOwnershipProof`.
+ *
+ * @see https://github.com/worldcoin/oxide/blob/996154744de0dc685c21968cc3d4d76d0b9afe3f/oxide/src/api/pop_auth.rs#L7
+ */
+export interface WorldIdOwnershipProof {
 	challengeId: string
 	proofCbor: Uint8Array
 }
@@ -58,6 +63,7 @@ export class SignupServiceError extends Error {
  * captures and fetches Face identity status by credential subject.
  *
  * @see https://github.com/worldcoin/oxide/blob/996154744de0dc685c21968cc3d4d76d0b9afe3f/oxide/src/api/pop_face_backend_api/mod.rs#L281
+ * @see https://github.com/worldcoin/world-app-ios/blob/601bcdd76d8a9f1ad519f263ca49161a5a942baf/Sources/IDApp/Sources/SelfieCheck/Enrollment/LiveSelfieCheckEnrollmentClient.swift#L288
  */
 export class PoPFaceApiClient {
 	/** The trusted signup-service endpoint from the selected environment. */
@@ -66,7 +72,7 @@ export class PoPFaceApiClient {
 	/** Submits once. A verified retry requires a fresh ownership proof. */
 	async sendFaceEnrollmentPayload(
 		capture: EnrollmentCapture,
-		authorization: EnrollmentAuthorization | 'staging',
+		authorization: WorldIdOwnershipProof | 'staging',
 		signal: AbortSignal,
 	): Promise<EnrollmentReceipt> {
 		const parsedCapture = EnrollmentCaptureSchema.safeParse(capture)
@@ -149,7 +155,7 @@ export class PoPFaceApiClient {
 		if (!EnrollmentReceiptSchema.shape.sub.safeParse(sub).success) return invalidResponse()
 		const url = endpoint(this.signupEndpoint)
 		url.searchParams.set('sub', sub)
-		const parsed = FaceIdentityStatusSchema.safeParse(await requestJson(url, { method: 'GET' }, 200, signal))
+		const parsed = FaceIdentityStatusResponseSchema.safeParse(await requestJson(url, { method: 'GET' }, 200, signal))
 		if (!parsed.success) return invalidResponse()
 		return parsed.data
 	}
@@ -160,7 +166,7 @@ export async function getEnrollmentAuthorization(
 	path: string,
 	identity: EnrollmentReceipt,
 	signal: AbortSignal,
-): Promise<EnrollmentAuthorization> {
+): Promise<WorldIdOwnershipProof> {
 	validateReceipt(identity)
 	const url = new URL(path, window.location.origin)
 	if (!path.startsWith('/') || url.origin !== window.location.origin || url.search || url.hash || url.username || url.password) {
