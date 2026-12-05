@@ -4,13 +4,13 @@ import type { CredentialMetadata } from "../lib/walletkit";
 import { screenTitle } from "./styles";
 
 /** Signed in: the sign-in screen's emblem and title, now solid, over the wallet's credentials. */
-export function CredentialsPanel({ records, onSetUpSelfieCheck, onLock }: {
+export function CredentialsPanel({ records, onSetUpProofOfPresence, onLock }: {
   records: CredentialMetadata[];
-  onSetUpSelfieCheck?: () => void;
+  onSetUpProofOfPresence?: () => void;
   onLock: () => void;
 }) {
-  const hasSelfie = records.some(record => record.issuerSchemaId === 11n && !record.isExpired);
-  const canSetUp = onSetUpSelfieCheck && !hasSelfie;
+  const hasPresenceCredential = records.some(record => record.issuerSchemaId === 11n && !record.isExpired);
+  const canSetUp = onSetUpProofOfPresence && !hasPresenceCredential;
   return <div className="flex flex-1 flex-col gap-10 pt-6">
     {/* Same size and spacing as the signed-out emblem, so only its fill and the title change. */}
     <div className="flex flex-col items-center gap-6 text-center">
@@ -35,7 +35,7 @@ export function CredentialsPanel({ records, onSetUpSelfieCheck, onLock }: {
           <h3 className="text-s1">Proof of Presence</h3>
           <p className="text-b2">Show apps you’re a real person, without sharing who you are.</p>
         </div>
-        <Button buttonStyle="primary40" aria-label="Set up Proof of Presence" onClick={onSetUpSelfieCheck}>Set up</Button>
+        <Button buttonStyle="primary40" aria-label="Set up Proof of Presence" onClick={onSetUpProofOfPresence}>Set up</Button>
       </div>}
       {records.length === 0 && !canSetUp && <p className="px-1 text-b2 text-foreground-secondary">No credentials</p>}
     </section>

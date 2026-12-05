@@ -50,7 +50,7 @@ Duplicate `i`, `k`, `b`, `t`, or `return_to` parameters are rejected.
 
 ## Request flow
 
-Tapping **Continue** on the request screen unlocks an existing passkey wallet or creates and registers one in the browser. `/verify` runs the same flow in every environment; there is no origin check and no local-capture fallback. An environment can issue Selfie Checks only when `selfieEnrollment` in `config/environment.ts` configures an issuer policy (`selfieIssuer()` in `web/lib/poseguard/enrollment.ts`).
+Tapping **Continue** on the request screen unlocks an existing passkey wallet or creates and registers one in the browser. `/verify` runs the same flow in every environment; there is no origin check and no local-capture fallback. An environment can issue Selfie Checks only when `selfieEnrollment` in `config/environment.ts` configures an issuer policy (`presenceIssuer()` in `web/lib/poseguard/enrollment.ts`).
 
 ### After the wallet is ready
 

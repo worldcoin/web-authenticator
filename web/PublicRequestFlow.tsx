@@ -9,18 +9,18 @@ import type { RequestWalletSession } from "./lib/wallet-session";
 import { WalletTakenOverError, walletOpenErrorMessage } from "./lib/wallet-errors";
 import type { WalletKit } from "./lib/walletkit";
 import { abortable, onAbort } from "./lib/async";
-import { createPoseGuardEnrollment, holdingBusy, selfieIssuer, type RunPoseGuard } from "./lib/poseguard/enrollment";
+import { createPresenceEnrollment, holdingBusy, presenceIssuer, type RunPresenceEnrollment } from "./lib/poseguard/enrollment";
 import { ProofReplayedError, proveAndDeliver } from "./lib/prove";
 import { captureFrame, requestFrame } from "./components/styles";
 
-const SelfieCheck = lazy(() => import("./components/SelfieCheck"));
+const ProofOfPresence = lazy(() => import("./components/ProofOfPresence"));
 // Shown once a credential is in the wallet, while the proof is created and sent.
 const PROVING = { title: "Credential received", hint: "Generating proof" };
 const APP_NOT_NOTIFIED = "The requesting app could not be notified. Return there to start again.";
 
 type Flow =
   | { stage: "intro" | "proving" | "all-set" | "cancelled" | "expired" | "replayed" | "unavailable" | "handed-off" }
-  | { stage: "capture"; enroll: RunPoseGuard }
+  | { stage: "capture"; enroll: RunPresenceEnrollment }
   | { stage: "error"; detail: string };
 
 /**
@@ -136,12 +136,12 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
         } finally { release(); }
         return;
       }
-      const issuer = selfieIssuer();
-      if (!issuer || !credentials.canEnrollSelfie) {
+      const issuer = presenceIssuer();
+      if (!issuer || !credentials.canEnrollPresence) {
         void decline(incoming, "unavailable");
         return;
       }
-      const enroll = createPoseGuardEnrollment(ready.wallet, issuer, controller.signal);
+      const enroll = createPresenceEnrollment(ready.wallet, issuer, controller.signal);
       // A tab that opens later is refused while a capture, issuance or proof runs here, and
       // while a submitted capture is unresolved: only this tab can recover its credential.
       setDepartingRequester(incoming.label);
@@ -185,7 +185,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
     </section>}
     {flow.stage === "capture" && <Suspense fallback={<p className="sr-only" role="status">Opening Proof of Presence…</p>}>
       <div data-request-destination className={captureFrame} data-testid="request-frame">
-        <SelfieCheck fromRequest onClose={cancel} backLabel="Cancel check" enroll={flow.enroll} endAction={endAction} />
+        <ProofOfPresence fromRequest onClose={cancel} backLabel="Cancel check" enroll={flow.enroll} endAction={endAction} />
       </div>
     </Suspense>}
     {(intro || departingRequester !== undefined) && <div

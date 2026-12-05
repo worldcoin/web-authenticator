@@ -1,13 +1,13 @@
 import { lazy, Suspense, useEffect, useRef, useState } from "react";
 import { abortable, onAbort } from "../lib/async";
-import { createPoseGuardEnrollment, holdingBusy, selfieIssuer, type RunPoseGuard } from "../lib/poseguard/enrollment";
+import { createPresenceEnrollment, holdingBusy, presenceIssuer, type RunPresenceEnrollment } from "../lib/poseguard/enrollment";
 import { hasSavedWallet, type WalletOpenMode } from "../lib/wallet-session";
 import { WalletTakenOverError, walletOpenErrorMessage } from "../lib/wallet-errors";
 import type { CredentialMetadata, WalletKit } from "../lib/walletkit";
 import { AccessOptions } from "./AccessOptions";
 import { CredentialsPanel } from "./CredentialsPanel";
 
-const SelfieCheck = lazy(() => import("./SelfieCheck"));
+const ProofOfPresence = lazy(() => import("./ProofOfPresence"));
 
 export function AuthenticatorAccess({ onOpen, onSignedIn }: {
   onOpen: (signal: AbortSignal, progress: (message: string) => void, mode?: WalletOpenMode) => Promise<WalletKit>;
@@ -16,7 +16,7 @@ export function AuthenticatorAccess({ onOpen, onSignedIn }: {
   const [saved, setSaved] = useState(hasSavedWallet);
   const [records, setRecords] = useState<CredentialMetadata[] | null>(null);
   // Kept while the wallet is open, so reopening the camera resumes a capture that was already submitted.
-  const [enrollment, setEnrollment] = useState<{ enroll: RunPoseGuard } | null>(null);
+  const [enrollment, setEnrollment] = useState<{ enroll: RunPresenceEnrollment } | null>(null);
   const [enrolling, setEnrolling] = useState(false);
   const [progress, setProgress] = useState<string | null>(null);
   const [error, setError] = useState<string>();
@@ -64,12 +64,12 @@ export function AuthenticatorAccess({ onOpen, onSignedIn }: {
       if (!controller.signal.aborted) { setProgress(null); setSaved(hasSavedWallet()); }
     }
   };
-  const setUpSelfieCheck = () => {
-    const issuer = selfieIssuer();
+  const setUpProofOfPresence = () => {
+    const issuer = presenceIssuer();
     if (!wallet.current || !issuer) return;
     if (!enrollment) {
       const { kit, closed } = wallet.current;
-      const enroll = createPoseGuardEnrollment(kit, issuer, closed.signal);
+      const enroll = createPresenceEnrollment(kit, issuer, closed.signal);
       // Another tab is refused while a capture or issuance runs here, or a submission is unresolved.
       setEnrollment({ enroll: holdingBusy(enroll, () => kit.holdBusy(), async signal => {
         // The credential is saved either way; leaving the camera loads the list again.
@@ -78,7 +78,7 @@ export function AuthenticatorAccess({ onOpen, onSignedIn }: {
     }
     setEnrolling(true);
   };
-  const leaveSelfieCheck = () => {
+  const leaveProofOfPresence = () => {
     setEnrolling(false);
     const closed = wallet.current?.closed.signal;
     if (!closed) return;
@@ -93,12 +93,12 @@ export function AuthenticatorAccess({ onOpen, onSignedIn }: {
   };
 
   if (enrolling && enrollment) return <Suspense fallback={<p className="sr-only" role="status">Opening Proof of Presence…</p>}>
-    <SelfieCheck onClose={leaveSelfieCheck} backLabel="Back to authenticator" enroll={enrollment.enroll} onReturn={leaveSelfieCheck} />
+    <ProofOfPresence onClose={leaveProofOfPresence} backLabel="Back to authenticator" enroll={enrollment.enroll} onReturn={leaveProofOfPresence} />
   </Suspense>;
 
   return <article className="flex min-h-full flex-col p-6 text-foreground-primary min-[600px]:p-10">
     {records
-      ? <CredentialsPanel records={records} onSetUpSelfieCheck={selfieIssuer() ? setUpSelfieCheck : undefined} onLock={lock} />
+      ? <CredentialsPanel records={records} onSetUpProofOfPresence={presenceIssuer() ? setUpProofOfPresence : undefined} onLock={lock} />
       : <AccessOptions saved={saved} progress={progress} onOpen={startAccess} />}
     {handedOff && !records && <p className="mt-4 rounded-lg bg-background-secondary p-3 text-b2 text-foreground-primary" role="status"><strong className="font-medium">Continued in another tab.</strong> Your authenticator opened in another tab, so it was locked here. Sign in again to use it in this tab.</p>}
     {error && <p className="mt-4 rounded-lg bg-status-error-background p-3 text-b2 text-status-error" role="alert">{error}</p>}

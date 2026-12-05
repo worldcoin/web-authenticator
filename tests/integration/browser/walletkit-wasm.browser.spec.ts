@@ -1,5 +1,5 @@
 import { expect, test, type ConsoleMessage, type Page } from "@playwright/test";
-import { installFixturePasskey, openSelfieRequest } from "../fixtures/request";
+import { installFixturePasskey, openPresenceRequest } from "../fixtures/request";
 
 // The real WalletKit worker and WASM run here; only the passkey provider and account services are fixtures.
 if (!("bun" in process.versions)) {
@@ -14,7 +14,7 @@ if (!("bun" in process.versions)) {
     test.setTimeout(120_000);
     const flow = recordWalletFlow(page);
     const documents = page.waitForResponse(response => new URL(response.url()).pathname === "/verify");
-    await openSelfieRequest(page);
+    await openPresenceRequest(page);
     expect((await documents).headers()["content-security-policy"]).toContain("connect-src 'self' blob: ");
     await flow.settled;
 
@@ -31,7 +31,7 @@ if (!("bun" in process.versions)) {
   test("a WalletKit WASM the host cannot serve stops the request with an explicit error", async ({ page }) => {
     // A static host answers a missing file with index.html.
     await page.route("**/assets/walletkit-*.wasm.gzip.bin", route => route.fulfill({ contentType: "text/html", body: "<!doctype html>" }));
-    await openSelfieRequest(page);
+    await openPresenceRequest(page);
     await expect(page.getByText("The authenticator could not load its wallet engine.")).toBeVisible();
   });
 }

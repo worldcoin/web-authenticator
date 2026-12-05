@@ -38,19 +38,19 @@ const credential = (schema: number, overrides: Partial<CredentialMetadata> = {})
 
 test('a missing selfie credential starts enrollment; an available one continues to proof', () => {
 	const selfie = request('selfie')
-	assert.equal(credentialAvailability(selfie, []).needsSelfieEnrollment, true)
+	assert.equal(credentialAvailability(selfie, []).needsPresenceEnrollment, true)
 	const available = credentialAvailability(selfie, [credential(11)])
 	assert.equal(available.satisfied, true)
-	assert.equal(available.needsSelfieEnrollment, false)
+	assert.equal(available.needsPresenceEnrollment, false)
 })
 
 test('an expired selfie credential can enroll but an active credential outside date bounds does not loop', () => {
 	const selfie = request('selfie')
-	assert.equal(credentialAvailability(selfie, [credential(11, { isExpired: true })]).needsSelfieEnrollment, true)
+	assert.equal(credentialAvailability(selfie, [credential(11, { isExpired: true })]).needsPresenceEnrollment, true)
 	selfie.proof_requests[0].genesis_issued_at_min = 150
 	const unavailable = credentialAvailability(selfie, [credential(11)])
 	assert.equal(unavailable.satisfied, false)
-	assert.equal(unavailable.needsSelfieEnrollment, false)
+	assert.equal(unavailable.needsPresenceEnrollment, false)
 })
 
 test('an available alternative skips selfie enrollment, including nested constraints', () => {
@@ -58,22 +58,22 @@ test('an available alternative skips selfie enrollment, including nested constra
 	for (const schema of [1, 11]) {
 		const available = credentialAvailability(alternative, [credential(schema)])
 		assert.equal(available.satisfied, true)
-		assert.equal(available.canEnrollSelfie, false)
-		assert.equal(available.needsSelfieEnrollment, false)
+		assert.equal(available.canEnrollPresence, false)
+		assert.equal(available.needsPresenceEnrollment, false)
 	}
 	const missing = credentialAvailability(alternative, [])
 	assert.equal(missing.satisfied, false)
-	assert.equal(missing.canEnrollSelfie, true)
-	assert.equal(missing.needsSelfieEnrollment, false)
+	assert.equal(missing.canEnrollPresence, true)
+	assert.equal(missing.needsPresenceEnrollment, false)
 	assert.equal(missing.requiresOrb, false)
 })
 
 test('enrollment is offered only when adding selfie can satisfy the complete request', () => {
 	for (const all of [request(), request({ all: ['selfie', 'orb'] })]) {
-		assert.equal(credentialAvailability(all, []).needsSelfieEnrollment, false)
-		assert.equal(credentialAvailability(all, [credential(1)]).needsSelfieEnrollment, true)
+		assert.equal(credentialAvailability(all, []).needsPresenceEnrollment, false)
+		assert.equal(credentialAvailability(all, [credential(1)]).needsPresenceEnrollment, true)
 	}
-	assert.equal(credentialAvailability(request('orb'), []).needsSelfieEnrollment, false)
+	assert.equal(credentialAvailability(request('orb'), []).needsPresenceEnrollment, false)
 })
 
 test('Orb-only requests use an eligible Orb credential and never substitute Selfie', () => {
@@ -82,8 +82,8 @@ test('Orb-only requests use an eligible Orb credential and never substitute Self
 		const result = credentialAvailability(orb, records)
 		assert.equal(result.satisfied, false)
 		assert.equal(result.requiresOrb, true)
-		assert.equal(result.canEnrollSelfie, false)
-		assert.equal(result.needsSelfieEnrollment, false)
+		assert.equal(result.canEnrollPresence, false)
+		assert.equal(result.needsPresenceEnrollment, false)
 	}
 	assert.equal(credentialAvailability(orb, [credential(1)]).satisfied, true)
 	orb.proof_requests[1].expires_at_min = 400
@@ -94,18 +94,18 @@ test('unknown issuers and nested alternatives do not become an automatic Selfie 
 	const mixed = request({ any: ['selfie', { all: ['orb', 'other'] }] })
 	mixed.proof_requests.push({ identifier: 'other', issuer_schema_id: 128 })
 	const result = credentialAvailability(mixed, [])
-	assert.equal(result.canEnrollSelfie, true)
-	assert.equal(result.needsSelfieEnrollment, false)
+	assert.equal(result.canEnrollPresence, true)
+	assert.equal(result.needsPresenceEnrollment, false)
 	mixed.constraints = 'other'
-	assert.equal(credentialAvailability(mixed, []).canEnrollSelfie, false)
+	assert.equal(credentialAvailability(mixed, []).canEnrollPresence, false)
 	assert.equal(credentialAvailability(mixed, [credential(128)]).satisfied, true)
 })
 
 test('Selfie required in every alternative only enrolls when it can complete the request', () => {
 	const mixed = request({ any: [{ all: ['selfie', 'orb'] }, { all: ['selfie', 'other'] }] })
 	mixed.proof_requests.push({ identifier: 'other', issuer_schema_id: 128 })
-	assert.equal(credentialAvailability(mixed, []).canEnrollSelfie, false)
-	assert.equal(credentialAvailability(mixed, [credential(128)]).needsSelfieEnrollment, true)
+	assert.equal(credentialAvailability(mixed, []).canEnrollPresence, false)
+	assert.equal(credentialAvailability(mixed, [credential(128)]).needsPresenceEnrollment, true)
 })
 
 test('request summary preserves AND/OR groups and identifies credentials by schema', () => {

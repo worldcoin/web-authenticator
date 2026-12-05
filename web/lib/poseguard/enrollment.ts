@@ -16,18 +16,18 @@ import type { PoseGuardImages } from "./types";
 const INDEXER_SYNC_DELAYS_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 8_000, 8_000, 8_000, 8_000];
 
 /** Where a Selfie Check is enrolled: the attested enclave and the service that issues the credential. */
-export type SelfieIssuer = { policy: SelfieEnrollmentPolicy; endpoint: string };
+export type PresenceIssuer = { policy: SelfieEnrollmentPolicy; endpoint: string };
 
-export type PoseGuardOutcome = EnrollmentResult["state"] | "pending";
+export type PresenceEnrollmentOutcome = EnrollmentResult["state"] | "pending";
 
-export type RunPoseGuard = (
+export type RunPresenceEnrollment = (
   video: HTMLVideoElement,
   signal: AbortSignal,
   update: (state: CaptureState) => void,
-) => Promise<PoseGuardOutcome>;
+) => Promise<PresenceEnrollmentOutcome>;
 
 /** The environment's Selfie Check issuer, or undefined where none is configured. */
-export function selfieIssuer(environment: ProtocolEnvironment = currentProtocolEnvironment()): SelfieIssuer | undefined {
+export function presenceIssuer(environment: ProtocolEnvironment = currentProtocolEnvironment()): PresenceIssuer | undefined {
   const { signupServiceOrigin, selfieEnrollment: policy } = ENVIRONMENTS[environment];
   // The dev server proxies this path to signup-service; see `server.proxy` in web/vite.config.ts.
   const origin = import.meta.env.DEV ? window.location.origin : signupServiceOrigin;
@@ -35,7 +35,7 @@ export function selfieIssuer(environment: ProtocolEnvironment = currentProtocolE
 }
 
 /** A Selfie Check enrollment, run once per capture attempt. */
-export type PoseGuardEnrollment = RunPoseGuard & {
+export type PresenceEnrollment = RunPresenceEnrollment & {
   /**
    * Whether the issuer may have accepted a capture whose credential is not stored yet. Only this
    * enrollment holds what recovers it, so the wallet must not move to another tab meanwhile.
@@ -54,14 +54,14 @@ const UNRESOLVED_CHECK_MS = 5_000;
  * attempt while a submitted capture is unresolved, for at most UNRESOLVED_HOLD_MS unattended.
  */
 export function holdingBusy(
-  enroll: PoseGuardEnrollment,
+  enroll: PresenceEnrollment,
   holdBusy: () => Promise<() => void>,
   finish: (signal: AbortSignal, update: (state: CaptureState) => void) => Promise<void>,
   /** The wallet session; ending it ends the hold. */
   walletSignal: AbortSignal,
   unresolvedHoldMs = UNRESOLVED_HOLD_MS,
   checkMs = UNRESOLVED_CHECK_MS,
-): RunPoseGuard {
+): RunPresenceEnrollment {
   let release: (() => void) | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
   let check: ReturnType<typeof setInterval> | undefined;
@@ -96,20 +96,20 @@ export function holdingBusy(
  * can be called again: it resumes a submitted capture that has no result yet, and captures anew
  * once the issuer has failed one. `walletSignal` ends the enrollment with the wallet's session.
  */
-export function createPoseGuardEnrollment(
+export function createPresenceEnrollment(
   wallet: WalletKit,
-  issuer: SelfieIssuer,
+  issuer: PresenceIssuer,
   walletSignal: AbortSignal,
   prepareCamera = preparePoseGuardCamera,
   indexerSyncDelays = INDEXER_SYNC_DELAYS_MS,
-): PoseGuardEnrollment {
+): PresenceEnrollment {
   let submitted: { receipt: EnrollmentReceipt; factor: string } | undefined;
   // The issuer's final answer for `submitted`: it issues nothing for a duplicate face.
   let duplicate = false;
   let saved = false;
   let savePromise: Promise<void> | undefined;
   let inFlight = false;
-  const run: RunPoseGuard = async (video, viewSignal, update) => {
+  const run: RunPresenceEnrollment = async (video, viewSignal, update) => {
     if (inFlight) throw new Error("A PoseGuard attempt is already running.");
     inFlight = true;
     const signal = AbortSignal.any([viewSignal, walletSignal]);
