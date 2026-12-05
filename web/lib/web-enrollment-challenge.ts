@@ -2,7 +2,7 @@ import { keccak256, stringToHex } from "viem";
 import { z } from "zod";
 import { abortable } from "./async";
 import { isCanonicalUuid } from "./enrollment-contract";
-import { InvalidJsonResponseError, readJson } from "./http-json";
+import { InvalidResponseBodyError, readJson } from "./response-body";
 
 // PVS uses FieldElement::from_arbitrary_raw_bytes(b"web|enrollment"): Keccak-256 >> 8.
 export const WEB_ENROLLMENT_CONTEXT = `0x${(BigInt(keccak256(stringToHex("web|enrollment"))) >> 8n).toString(16).padStart(64, "0")}`;
@@ -50,7 +50,7 @@ export async function fetchWebEnrollmentChallenge(service: WebChallengeService, 
     value = await readJson(response, deadline, 8192);
   } catch (cause) {
     signal.throwIfAborted();
-    if (cause instanceof InvalidJsonResponseError) throw invalidChallenge();
+    if (cause instanceof InvalidResponseBodyError) throw invalidChallenge();
     throw challengeRequestError(timeout, cause);
   }
   return parseWebEnrollmentChallenge(value, service.issuer);

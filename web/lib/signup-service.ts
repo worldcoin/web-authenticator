@@ -1,6 +1,6 @@
 import { abortable, pause } from './async'
 import { type EnrollmentCapture, EnrollmentCaptureSchema, validateEnrollmentCapture } from './enrollment-contract'
-import { InvalidJsonResponseError, readJson } from './http-json'
+import { InvalidResponseBodyError, readJson } from './response-body'
 import { EnrollmentReceiptSchema, IdentityStatusSchema, type IdentityStatusResponse, SignupServiceErrorSchema, SubmissionAcceptanceSchema } from './signup-service-contract'
 import { assertEnrollmentChallengeLive, type WebEnrollmentChallenge } from './web-enrollment-challenge'
 import { signWebEnrollmentRequest } from './web-request-proof'
@@ -174,7 +174,7 @@ async function requestJson(url: URL, init: RequestInit, expectedStatus: number, 
 		const response = await abortable(fetch(url, { ...init, signal, credentials: init.credentials ?? 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer' }), signal)
 		responseStatus = response.status
 		const value = await readJson(response, signal, MAX_RESPONSE_BYTES, response.status !== expectedStatus).catch(cause => {
-			if (cause instanceof InvalidJsonResponseError) return invalidResponse()
+			if (cause instanceof InvalidResponseBodyError) return invalidResponse()
 			throw cause
 		})
 		if (response.status !== expectedStatus) {
