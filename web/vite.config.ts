@@ -59,7 +59,7 @@ export default defineConfig(({ mode }) => {
       strictPort: true,
       fs: { allow: [repositoryRoot], deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**"] },
       // signup-service and its WAF accept browser requests only from the deployed app origin.
-      // In dev, `selfieIssuer` targets this same-origin path, and the proxy presents that origin.
+      // In dev, `presenceIssuer` targets this same-origin path, and the proxy presents that origin.
       proxy: {
         "/api/v2/identity": { target: signupServiceOrigin, changeOrigin: true, headers: { origin: appOrigin } },
       },

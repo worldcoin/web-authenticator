@@ -1,6 +1,6 @@
 import { expect, spyOn, test } from "bun:test";
 import { collectPoseGuardImages, poseDirection, type PoseFrame } from "../lib/poseguard/capture";
-import { createPoseGuardEnrollment, holdingBusy, type PoseGuardOutcome } from "../lib/poseguard/enrollment";
+import { createPresenceEnrollment, holdingBusy, type PresenceEnrollmentOutcome } from "../lib/poseguard/enrollment";
 import type { PoseGuardCapture, PoseGuardPrompt } from "../lib/poseguard/types";
 import type { WalletKit } from "../lib/walletkit";
 import { CAPTURE_ID, enrollmentCapture } from "./fixtures/enrollment";
@@ -174,7 +174,7 @@ test("submits the attested capture once, resumes from the matching receipt and s
         return { status: "success", enrollment: bundle } as const;
       },
     };
-    const run = createPoseGuardEnrollment(wallet as unknown as WalletKit, {
+    const run = createPresenceEnrollment(wallet as unknown as WalletKit, {
       policy: { endpoint: "wss://tee.test", releases: [] },
       endpoint: new URL("/api/v2/identity", server.url).href,
     }, request.signal, async (_video, signal) => ({ signal, close() { closes++; }, readFrame: camera.readFrame }));
@@ -242,7 +242,7 @@ test.each([
       },
     };
     const signal = new AbortController().signal;
-    const run = createPoseGuardEnrollment(wallet as unknown as WalletKit, {
+    const run = createPresenceEnrollment(wallet as unknown as WalletKit, {
       policy: { endpoint: "wss://tee.test", releases: [] },
       endpoint: new URL("/api/v2/identity", server.url).href,
     }, signal, async (_video, signal) => ({ signal, close() {}, readFrame: cameraFrames().readFrame }));
@@ -306,7 +306,7 @@ test.each(["succeeds", "fails"] as const)("resumes a credential save that %s aft
       },
     };
     const signal = new AbortController().signal;
-    const run = createPoseGuardEnrollment(wallet as unknown as WalletKit, {
+    const run = createPresenceEnrollment(wallet as unknown as WalletKit, {
       policy: { endpoint: "wss://tee.test", releases: [] },
       endpoint: new URL("/api/v2/identity", server.url).href,
     }, signal, async (_video, signal) => ({ signal, close() {}, readFrame: camera.readFrame }));
@@ -352,7 +352,7 @@ test.each([
   } };
   const signal = new AbortController().signal;
   const updates: string[] = [];
-  const run = createPoseGuardEnrollment(wallet as unknown as WalletKit, {
+  const run = createPresenceEnrollment(wallet as unknown as WalletKit, {
     policy: { endpoint: "wss://tee.test", releases: [] },
     endpoint: "https://signup.test/api/v2/identity",
   }, signal, async () => { throw new Error("Camera must wait for enrollment preparation."); }, [0, 0]);
@@ -376,7 +376,7 @@ test.each([
       return result;
     },
   };
-  const run = createPoseGuardEnrollment(wallet as unknown as WalletKit, {
+  const run = createPresenceEnrollment(wallet as unknown as WalletKit, {
     policy: { endpoint: "wss://tee.test", releases: [] },
     endpoint: "https://signup.test/api/v2/identity",
   }, signal, async (_video, signal) => ({ signal, close() {}, readFrame: camera.readFrame }));
@@ -387,7 +387,7 @@ test.each([
 test("the busy hold outlives a pending attempt, ends after its cap, and ends with the wallet session", async () => {
   const holds = { taken: 0, released: 0 };
   const holdBusy = async () => { holds.taken++; return () => { holds.released++; }; };
-  const outcomes: PoseGuardOutcome[] = ["pending", "pending", "pending"];
+  const outcomes: PresenceEnrollmentOutcome[] = ["pending", "pending", "pending"];
   const enroll = Object.assign(async () => outcomes.shift()!, { hasUnresolvedSubmission: () => true });
   const video = {} as HTMLVideoElement;
   const signal = new AbortController().signal;

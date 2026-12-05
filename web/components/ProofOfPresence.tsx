@@ -1,5 +1,5 @@
 import { use, useEffect, useRef, useState } from "react";
-import type { RunPoseGuard } from "../lib/poseguard/enrollment";
+import type { RunPresenceEnrollment } from "../lib/poseguard/enrollment";
 import { CaptureScreenContext } from "../AppShell";
 import { captureFailure, INITIAL_CAPTURE_STATE, type CaptureState } from "../lib/selfie-capture";
 import { CameraLoading } from "./CameraLoading";
@@ -20,10 +20,10 @@ const APERTURE_INSET = "absolute inset-x-[calc(11/345.005*100%)] inset-y-[calc(1
 const CAMERA_WIDTH = "w-[min(345px,max(60px,calc((var(--experience-height)_-_292px)*0.7163)))]";
 
 /** The camera screen: captures with PoseGuard and enrolls through `enroll`, ending on "You're all set". */
-export default function SelfieCheck({ onClose, backLabel, enroll, endAction, onReturn, fromRequest = false }: {
+export default function ProofOfPresence({ onClose, backLabel, enroll, endAction, onReturn, fromRequest = false }: {
   onClose: () => void;
   backLabel: string;
-  enroll: RunPoseGuard;
+  enroll: RunPresenceEnrollment;
   fromRequest?: boolean;
   /** What the end screen offers besides the way back to the authenticator. */
   endAction?: EndAction;
