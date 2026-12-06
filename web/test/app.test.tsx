@@ -255,6 +255,11 @@ test("a request the wallet cannot answer enrolls a Selfie Check, then proves and
 test("an environment issues Selfie Checks only when its configuration names an issuer", () => {
   expect(poseGuard.selfieIssuer("staging")).toEqual({
     policy: ENVIRONMENTS.staging.selfieEnrollment!, endpoint: "https://app.stage.face.worldcoin.org/api/v2/identity",
+    audience: "https://app.stage.face.worldcoin.org",
+    challenge: {
+      issuer: "https://world-id-proof-verification-web.stage.orb.worldcoin.org",
+      endpoint: "https://world-id-proof-verification-web.stage.orb.worldcoin.org/api/v4/zkp/web-challenge/enrollment",
+    },
   });
   expect(ENVIRONMENTS.production.selfieEnrollment).toBeNull();
   expect(poseGuard.selfieIssuer("production")).toBeUndefined();

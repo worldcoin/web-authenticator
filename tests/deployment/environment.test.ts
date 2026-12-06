@@ -7,7 +7,11 @@ const environments = Object.keys(ENVIRONMENTS) as ProtocolEnvironment[];
 /** Every URL an environment's build may contact. */
 function urls(environment: ProtocolEnvironment): string[] {
   const config = ENVIRONMENTS[environment];
-  return [config.appOrigin, config.signupServiceOrigin, ...config.connectSrc, ...(config.selfieEnrollment ? [config.selfieEnrollment.endpoint] : [])];
+  return [
+    config.appOrigin, config.signupServiceOrigin, ...config.connectSrc,
+    ...(config.selfieEnrollment ? [config.selfieEnrollment.endpoint] : []),
+    ...(config.webChallengeOrigin ? [config.webChallengeOrigin] : []),
+  ];
 }
 
 const STAGING_HOSTS = [
@@ -50,6 +54,15 @@ test("each environment's CSP allows exactly its own services", () => {
     expect(signupOrigin).toBe(new URL(signupOrigin).origin);
     expect(connectSrc).toContain(signupOrigin);
     expect(connectSrc).not.toContain(ENVIRONMENTS[other].signupServiceOrigin);
+    const challengeOrigin = ENVIRONMENTS[environment].webChallengeOrigin;
+    expect(Boolean(challengeOrigin)).toBe(Boolean(ENVIRONMENTS[environment].selfieEnrollment));
+    if (challengeOrigin) {
+      expect(challengeOrigin).toBe(new URL(challengeOrigin).origin);
+      expect(new URL(challengeOrigin).protocol).toBe("https:");
+      expect(connectSrc).toContain(challengeOrigin);
+    }
+    const otherChallengeOrigin = ENVIRONMENTS[other].webChallengeOrigin;
+    if (otherChallengeOrigin) expect(connectSrc).not.toContain(otherChallengeOrigin);
   }
 });
 

@@ -65,13 +65,14 @@ export async function encryptedRequest(payload: Payload) {
 }
 
 /** A verified, encrypted app request, with all bridge traffic confined to fixtures. */
-export async function openSelfieRequest(page: Page, query = "", origin = "") {
+export async function openSelfieRequest(page: Page, query = "", origin = "", beforeContinue?: () => Promise<void>) {
   const { payload, registry } = await signedRequest(11);
   const encrypted = await encryptedRequest(payload);
   await page.route("https://staging-bridge.worldcoin.org/request/*", route => route.fulfill({ json: encrypted.body, headers: { "access-control-allow-origin": "*" } }));
   await page.route("https://staging-bridge.worldcoin.org/response/*", route => route.fulfill({ json: {}, headers: { "access-control-allow-origin": "*" } }));
   await routeRpRegistry(page, registry);
   await page.goto(origin + "/verify" + encrypted.query + (query ? "&" + query.replace(/^\?/, "") : ""));
+  await beforeContinue?.();
   await page.getByRole("button", { name: "Continue" }).click();
 }
 
