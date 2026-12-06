@@ -1,7 +1,8 @@
 import { pause } from './async'
 import { type EnrollmentCapture, EnrollmentCaptureSchema, validateEnrollmentCapture } from './enrollment-contract'
+import { fetchUncredentialed } from './fetch-uncredentialed'
 import { assertEnrollmentChallengeLive, type WebEnrollmentChallenge } from './oxide-web/zkp-authentication'
-import { fetchUncredentialed, InvalidResponseBodyError, readJson } from './response-body'
+import { InvalidResponseBodyError, readJson } from './response-body'
 import { EnrollmentReceiptSchema, IdentityStatusSchema, type IdentityStatusResponse, SignupServiceErrorSchema, SubmissionAcceptanceSchema } from './signup-service-contract'
 import { signWebEnrollmentRequest } from './web-request-proof'
 

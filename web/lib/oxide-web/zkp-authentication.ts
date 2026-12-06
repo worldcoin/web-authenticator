@@ -1,7 +1,8 @@
 import { keccak256, stringToHex } from "viem";
 import { z } from "zod";
 import { isCanonicalUuid } from "../enrollment-contract";
-import { fetchUncredentialed, InvalidResponseBodyError, readJson } from "../response-body";
+import { fetchUncredentialed } from "../fetch-uncredentialed";
+import { InvalidResponseBodyError, readJson } from "../response-body";
 
 // PVS uses FieldElement::from_arbitrary_raw_bytes(b"web|enrollment"): Keccak-256 >> 8.
 export const WEB_ENROLLMENT_CONTEXT = `0x${(BigInt(keccak256(stringToHex("web|enrollment"))) >> 8n).toString(16).padStart(64, "0")}`;

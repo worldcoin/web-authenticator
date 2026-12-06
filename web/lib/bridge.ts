@@ -1,6 +1,7 @@
 import { decodeBase64, type Connector } from './connector'
+import { fetchUncredentialed } from './fetch-uncredentialed'
 import { RequestExpiredError } from './proof-request'
-import { fetchUncredentialed, InvalidResponseBodyError, readBoundedBody } from './response-body'
+import { InvalidResponseBodyError, readBoundedBody } from './response-body'
 
 const MAX_BRIDGE_RESPONSE_BYTES = 262_144
 
