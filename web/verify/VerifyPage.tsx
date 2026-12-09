@@ -1,8 +1,8 @@
 import { useRouter } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { loadIncomingRequest, type IncomingRequest } from "./lib/incoming-request";
-import { RequestExpiredError } from "./lib/proof-request";
-import { openAuthenticator, openRequestWallet } from "./lib/wallet-session";
+import { loadIncomingRequest, type IncomingRequest } from "../lib/incoming-request";
+import { RequestExpiredError } from "../lib/proof-request";
+import { openAuthenticator, openRequestWallet } from "../lib/wallet-session";
 import { PublicRequestFlow } from "./PublicRequestFlow";
 
 export const defaultServices = { open: openAuthenticator, load: loadIncomingRequest, unlock: openRequestWallet };

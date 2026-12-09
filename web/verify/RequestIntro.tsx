@@ -1,6 +1,6 @@
 import { buttonStyle } from "../design/buttons";
-import { RequestConsent } from "./RequestConsent";
-import { actions, body, centeredLayout, messageBlock, screenContent, screenTitle } from "./styles";
+import { RequestConsent } from "../components/RequestConsent";
+import { actions, body, centeredLayout, messageBlock, screenContent, screenTitle } from "../components/styles";
 
 export type RequestIntroState = "verifying" | "ready" | "expired" | "invalid" | "unsupported";
 
