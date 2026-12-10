@@ -68,7 +68,7 @@ function Step({ step, failed }: { step: DiagnosticStep; failed: boolean }) {
         {frame ? <>
           <div>measured yaw {fixed(frame.pose.yaw)}° pitch {fixed(frame.pose.pitch)}° roll {fixed(frame.pose.roll)}°</div>
           <div>{frame.width}×{frame.height} PNG, {(frame.bytes / 1024).toFixed(0)} KiB</div>
-          <div>held {frame.heldMs} ms, step took {frame.durationMs} ms</div>
+          <div>held {frame.heldMs} ms, step took {frame.durationMs} ms, PNG {frame.encodeMs} ms</div>
           <div>box l{fixed(frame.box.left, 2)} t{fixed(frame.box.top, 2)} r{fixed(frame.box.right, 2)} b{fixed(frame.box.bottom, 2)}</div>
         </> : <div>Not captured.</div>}
         <div className="text-[#6b6b6b]">frames by gate: {Object.entries(step.gates).map(([gate, count]) => `${gate} ${count}`).join(", ") || "none"}</div>

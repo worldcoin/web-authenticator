@@ -46,7 +46,10 @@ export type CapturedPoseFrame = {
   png: Uint8Array;
   size: ImageSize;
   heldMs: number;
+  /** From the target appearing to the hold completing. */
   durationMs: number;
+  /** From the hold completing to the PNG being ready; the next target is already showing. */
+  encodeMs: number;
 };
 
 export async function preparePoseGuardCamera(video: HTMLVideoElement, signal: AbortSignal, update: (state: CaptureState) => void) {
@@ -135,8 +138,12 @@ export async function collectPoseGuardImages(
   const parsed = PoseGuardPromptSchema.safeParse(issuedPrompt);
   if (!parsed.success) throw new Error("WalletKit supplied an invalid PoseGuard prompt.");
   const prompt = parsed.data;
-  const active = AbortSignal.any([signal, AbortSignal.timeout(Math.min(CHALLENGE_TIMEOUT_MS, Math.floor(prompt.captureTimeoutMs)))]);
-  const accepted: Uint8Array[] = [];
+  // A failed encode aborts the capture at once, instead of when the PNGs are collected after the last step.
+  const encoding = new AbortController();
+  const active = AbortSignal.any([
+    signal, encoding.signal, AbortSignal.timeout(Math.min(CHALLENGE_TIMEOUT_MS, Math.floor(prompt.captureTimeoutMs))),
+  ]);
+  const encodes: Promise<Uint8Array>[] = [];
   const steps = [null, ...prompt.targets];
   observer?.started(prompt.targets.map(({ targetPitch, targetYaw }) => ({ pitch: targetPitch, yaw: targetYaw })));
   try {
@@ -146,7 +153,7 @@ export async function collectPoseGuardImages(
       const target = issuedTarget && { pitch: -issuedTarget.targetPitch, yaw: issuedTarget.targetYaw };
       const title = target ? turnInstruction(target) : "Look straight";
       const requiredMs = target ? 300 : CAPTURE_HOLD_DURATION_MS_V1;
-      const completed = accepted.length;
+      const completed = encodes.length;
       const phase = { title, target, cameraReady: true, poseStep: { index: completed + 1, total: steps.length } };
       const shownAt = performance.now();
       update({ ...phase, phase: "framing", hint: "", progress: completed / steps.length });
@@ -160,7 +167,7 @@ export async function collectPoseGuardImages(
       const loggedGates = import.meta.env.DEV ? new Set<PoseGate>() : undefined;
       // Paint each new target before looking for a matching frame.
       await pause(75, active);
-      while (accepted.length === completed) {
+      while (encodes.length === completed) {
         const frame = await readFrame(active);
         try {
           active.throwIfAborted();
@@ -186,18 +193,25 @@ export async function collectPoseGuardImages(
               // A reached target keeps its instruction; the centre frame asks the user to hold.
               update({ ...phase, title: target ? title : "Hold steady", phase: "holding", hint: "", progress: (completed + progress) / steps.length });
             } else {
-              const bytes = await frame.png(active);
-              if (active.aborted) { bytes.fill(0); active.throwIfAborted(); }
-              accepted.push(bytes);
-              const durationMs = Math.round(performance.now() - shownAt);
-              if (observer && frame.pose) {
-                observer.captured({
-                  step: phase.poseStep.index, target: issuedTarget && { pitch: issuedTarget.targetPitch, yaw: issuedTarget.targetYaw },
-                  pose: frame.pose, png: bytes, size: frame.dimensions.png, heldMs: Math.round(heldMs), durationMs,
-                });
-              }
+              const heldAt = performance.now();
+              const durationMs = Math.round(heldAt - shownAt);
+              const { pose, dimensions } = frame;
+              const step = phase.poseStep.index;
+              // The step completes on the frame that held; its PNG encodes while the next target shows.
+              const png = frame.png(active).then(bytes => {
+                if (observer && pose) {
+                  observer.captured({
+                    step, target: issuedTarget && { pitch: issuedTarget.targetPitch, yaw: issuedTarget.targetYaw },
+                    pose, png: bytes, size: dimensions.png, heldMs: Math.round(heldMs), durationMs,
+                    encodeMs: Math.round(performance.now() - heldAt),
+                  });
+                }
+                return bytes;
+              });
+              png.catch(error => encoding.abort(error));
+              encodes.push(png);
               // Unchanged copy: nothing on screen marks the moment a frame is taken.
-              update({ ...phase, title: target ? title : "Hold steady", phase: "captured", hint: "", progress: accepted.length / steps.length });
+              update({ ...phase, title: target ? title : "Hold steady", phase: "captured", hint: "", progress: encodes.length / steps.length });
               logPoseGuardEvent("poseguard_target", {
                 status: "captured", step: phase.poseStep.index,
                 durationMs,
@@ -213,10 +227,13 @@ export async function collectPoseGuardImages(
         }
       }
     }
-    const [centralPng, first, second, third] = accepted;
+    // In step order, whatever order the encodes finish in.
+    const [centralPng, first, second, third] = await Promise.all(encodes);
     return { centralPng, captures: [first, second, third] };
   } catch (error) {
-    for (const image of accepted) image.fill(0);
+    // Aborting first makes the pending encodes reject promptly instead of finishing.
+    encoding.abort(error);
+    for (const result of await Promise.allSettled(encodes)) if (result.status === "fulfilled") result.value.fill(0);
     throw error;
   }
 }
