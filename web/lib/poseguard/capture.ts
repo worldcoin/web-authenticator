@@ -1,7 +1,6 @@
 import { z } from "zod";
 import { abortable, pause } from "../async";
 import { logPoseGuardEvent, logPoseGuardStep } from "../flow-logging";
-import { CAPTURE_HOLD_DURATION_MS_V1 } from "../hold-steady-progress";
 import { isFaceTooSmall } from "../rgbnet";
 import { grabFrame, type CaptureState } from "../selfie-capture";
 import type { EngineTarget } from "./engine-checks";
@@ -10,6 +9,9 @@ import { openPngEncoder, openPoseDetector } from "./worker";
 
 const CHALLENGE_TIMEOUT_MS = 45_000;
 const SAMPLE_GAP_MS = 1_000;
+// How long consecutive frames must pass the gate before a step completes.
+const CENTRAL_HOLD_MS = 1_200;
+const TARGET_HOLD_MS = 300;
 // The TEE issues the prompt; WalletKit types it but does not check it at runtime.
 const PoseGuardPromptSchema = z.object({
   targets: z.array(z.object({
@@ -152,7 +154,7 @@ export async function collectPoseGuardImages(
       // Positive pitch points up in FaceEngine and down in the browser estimate.
       const target = issuedTarget && { pitch: -issuedTarget.targetPitch, yaw: issuedTarget.targetYaw };
       const title = target ? turnInstruction(target) : "Look straight";
-      const requiredMs = target ? 300 : CAPTURE_HOLD_DURATION_MS_V1;
+      const requiredMs = target ? TARGET_HOLD_MS : CENTRAL_HOLD_MS;
       const completed = encodes.length;
       const phase = { title, target, cameraReady: true, poseStep: { index: completed + 1, total: steps.length } };
       const shownAt = performance.now();
