@@ -75,6 +75,66 @@ test.each([
 });
 
 test.each([
+  { label: "a chin 18° down", pose: { pitch: 18 }, encoded: [2, 5, 8, 11] },
+  { label: "a chin 4° up", pose: { pitch: -4 }, encoded: [2, 5, 8, 11] },
+  { label: "a face turned 16°", pose: { yaw: 16 }, encoded: [2, 5, 8, 11] },
+  { label: "a chin 19° down", pose: { pitch: 19 }, encoded: [] },
+  { label: "a chin 5° up", pose: { pitch: -5 }, encoded: [] },
+  { label: "a face turned 17°", pose: { yaw: -17 }, encoded: [] },
+])("holds the central frame within the TEE's limits less 2°: $label", async ({ pose, encoded }) => {
+  const camera = cameraFrames();
+  const capture = collectPoseGuardImages(prompt, new AbortController().signal, async signal => {
+    const frame = await camera.readFrame(signal);
+    const central = frame.pose?.yaw === 0 && frame.pose.pitch === 0;
+    return central && frame.pose ? { ...frame, pose: { ...frame.pose, ...pose } } : frame;
+  }, () => {});
+  if (encoded.length === 4) await capture;
+  else await expect(capture).rejects.toThrow("PoseGuard requested an unexpected frame.");
+  expect(camera.encoded).toEqual([...encoded]);
+});
+
+test.each([
+  { pitch: 28, encoded: [2, 5, 8, 11] },
+  { pitch: -28, encoded: [2, 5, 8, 11] },
+  { pitch: 29, encoded: [2] },
+])("allows a turn's pitch within the TEE's 30° less 2°: $pitch°", async ({ pitch, encoded }) => {
+  const camera = cameraFrames();
+  const capture = collectPoseGuardImages(prompt, new AbortController().signal, async signal => {
+    const frame = await camera.readFrame(signal);
+    return frame.pose && frame.pose.yaw !== 0 ? { ...frame, pose: { ...frame.pose, pitch } } : frame;
+  }, () => {});
+  if (encoded.length === 4) await capture;
+  else await expect(capture).rejects.toThrow("PoseGuard requested an unexpected frame.");
+  expect(camera.encoded).toEqual([...encoded]);
+});
+
+test("accepts a challenge any distance past its target, and still not the wrong way", async () => {
+  const camera = cameraFrames();
+  // Doubles every challenge reading: the wrong-way frames stay wrong, the matching ones land twice as far out.
+  await collectPoseGuardImages(prompt, new AbortController().signal, async signal => {
+    const frame = await camera.readFrame(signal);
+    const turned = frame.pose && (frame.pose.yaw !== 0 || frame.pose.pitch !== 0);
+    return turned && frame.pose ? { ...frame, pose: { ...frame.pose, yaw: frame.pose.yaw * 2, pitch: frame.pose.pitch * 2 } } : frame;
+  }, () => {});
+  expect(camera.encoded).toEqual([2, 5, 8, 11]);
+});
+
+test.each([
+  { yaw: 8, encoded: [2, 5, 8, 11] },
+  { yaw: -8, encoded: [2, 5, 8, 11] },
+  { yaw: 9, encoded: [2, 5] },
+])("checks the yaw of a look up within the TEE's tolerance less 2°: $yaw°", async ({ yaw, encoded }) => {
+  const camera = cameraFrames();
+  const capture = collectPoseGuardImages(prompt, new AbortController().signal, async signal => {
+    const frame = await camera.readFrame(signal);
+    return frame.pose && frame.pose.pitch !== 0 ? { ...frame, pose: { ...frame.pose, yaw } } : frame;
+  }, () => {});
+  if (encoded.length === 4) await capture;
+  else await expect(capture).rejects.toThrow("PoseGuard requested an unexpected frame.");
+  expect(camera.encoded).toEqual([...encoded]);
+});
+
+test.each([
   { label: "two targets", targets: prompt.targets.slice(0, 2) },
   { label: "a yaw beyond 35°", targets: [{ targetPitch: 0, targetYaw: 36 }, ...prompt.targets.slice(1)] },
   { label: "a pitch beyond 20°", targets: [{ targetPitch: -21, targetYaw: 0 }, ...prompt.targets.slice(1)] },

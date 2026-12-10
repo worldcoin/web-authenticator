@@ -72,6 +72,18 @@ test("checks a challenge frame against its target and the PoseGuard roll toleran
   expect(checks.filter(check => !check.passed).map(check => check.check)).toEqual(["poseguard roll"]);
 });
 
+test("passes a challenge past its target, fails it short or drifting, and allows a turn 30° of pitch", () => {
+  const failing = (pose: Partial<PoseObservation>, target: { pitch: number; yaw: number }) =>
+    engineChecks({ pose: { ...centred, ...pose }, width: 758, height: 1080, target })
+      .filter(check => check.check.startsWith("poseguard") && !check.passed).map(check => check.check);
+  // The browser's pitch points down: -30 is a chin 30° up.
+  expect(failing({ yaw: 60, pitch: -30 }, { pitch: 0, yaw: 30 })).toEqual([]);
+  expect(failing({ yaw: 19, pitch: 31 }, { pitch: 0, yaw: 30 })).toEqual(["poseguard yaw", "poseguard pitch"]);
+  expect(failing({ yaw: -10, pitch: -40 }, { pitch: 17, yaw: 0 })).toEqual([]);
+  expect(failing({ yaw: 11, pitch: -6 }, { pitch: 17, yaw: 0 })).toEqual(["poseguard yaw", "poseguard pitch"]);
+  expect(failing({ yaw: 0, pitch: 17 }, { pitch: 17, yaw: 0 })).toEqual(["poseguard pitch"]);
+});
+
 test("names the image edge a face box is too close to", () => {
   const failing = (box: Partial<PoseObservation>) => engineChecks({ pose: { ...centred, ...box }, width: 758, height: 1080, target: null })
     .filter(check => check.check === "face_alignment_validator" && !check.passed).map(check => check.reason);
