@@ -52,6 +52,21 @@ test("names the TEE reason for each central check a frame fails", () => {
   expect(failing({ roll: 180 })).toEqual(["HeadPoseRoll"]);
 });
 
+test("shows the occlusion scores, failing only the occlusion the capture gate names", () => {
+  const occlusionRows = (occlusion: PoseObservation["occlusion"], target: { pitch: number; yaw: number } | null = null) =>
+    engineChecks({ pose: { ...centred, occlusion }, width: 758, height: 1080, target })
+      .filter(check => check.check === "occlusion_model_validator");
+  const covered = { unoccluded: 0.01, glasses: 0.9, mask: 0.9, other: 0, hair: 0 };
+  expect(occlusionRows(covered).map(row => [row.reason, row.value, row.passed])).toEqual([
+    ["GlassesOcclusionDetected", 0.9, false],
+    ["MaskOcclusionDetected", 0.9, true],
+    ["OtherOcclusionDetected", 0, true],
+  ]);
+  expect(occlusionRows(covered, { pitch: 0, yaw: 30 }).filter(row => !row.passed)).toHaveLength(1);
+  expect(occlusionRows({ ...covered, unoccluded: 0.06 }).every(row => row.passed)).toBe(true);
+  expect(occlusionRows(null)).toEqual([]);
+});
+
 test("checks a challenge frame against its target and the PoseGuard roll tolerance", () => {
   const checks = engineChecks({ pose: { ...centred, yaw: 31, roll: 11 }, width: 758, height: 1080, target: { pitch: 0, yaw: 30 } });
   expect(checks.filter(check => !check.passed).map(check => check.check)).toEqual(["poseguard roll"]);

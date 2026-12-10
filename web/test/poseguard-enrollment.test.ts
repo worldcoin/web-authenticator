@@ -26,9 +26,7 @@ function cameraFrames(pitch = -17) {
   const encoded: number[] = [];
   const released: number[] = [];
   let index = 0;
-  const occlusionRequests: boolean[] = [];
-  const readFrame = async (_signal?: AbortSignal, occlusion = false): Promise<PoseFrame> => {
-    occlusionRequests.push(occlusion);
+  const readFrame = async (_signal?: AbortSignal): Promise<PoseFrame> => {
     const candidate = readings[index];
     if (!candidate) throw new Error("PoseGuard requested an unexpected frame.");
     const marker = index++;
@@ -41,7 +39,7 @@ function cameraFrames(pitch = -17) {
       release() { released.push(marker); },
     };
   };
-  return { readFrame, encoded, released, occlusionRequests };
+  return { readFrame, encoded, released };
 }
 
 test.each([
@@ -74,8 +72,6 @@ test.each([
   expect(camera.encoded).toEqual([2, 5, 8, 11]);
   expect(confirmations).toEqual([1, 2, 3, 4]);
   expect(camera.released).toHaveLength(12);
-  // Only the central frame runs the occlusion model.
-  expect(camera.occlusionRequests).toEqual([true, true, true, ...Array(9).fill(false)]);
 });
 
 test.each([
@@ -118,16 +114,19 @@ test.each([
   expect(camera.encoded).toEqual([...encoded]);
 });
 
+const clearFace = { unoccluded: 0.9, glasses: 0, mask: 0, other: 0, hair: 0 };
+
 test.each([
   { label: "glasses", occlusion: { unoccluded: 0.01, glasses: 0.9, mask: 0, other: 0, hair: 0 }, title: "Take your glasses off" },
+  { label: "a mask", occlusion: { unoccluded: 0.01, glasses: 0, mask: 0.9, other: 0, hair: 0 }, title: "Take off your mask" },
   { label: "a hand over the face", occlusion: { unoccluded: 0.01, glasses: 0, mask: 0, other: 0.5, hair: 0 }, title: "Keep your face clear" },
 ])("asks a straight face with $label to clear it, and takes no central frame", async ({ occlusion, title }) => {
   const camera = cameraFrames();
   const controller = new AbortController();
   const stop = new Error("Received occlusion guidance");
   const titles: string[] = [];
-  await expect(collectPoseGuardImages(prompt, controller.signal, async (signal, measure) => {
-    const frame = await camera.readFrame(signal, measure);
+  await expect(collectPoseGuardImages(prompt, controller.signal, async signal => {
+    const frame = await camera.readFrame(signal);
     return frame.pose ? { ...frame, pose: { ...frame.pose, occlusion } } : frame;
   }, state => {
     titles.push(state.title);
@@ -138,13 +137,32 @@ test.each([
   expect(camera.encoded).toEqual([]);
 });
 
-test("a straight face without occlusion scores is left to the TEE", async () => {
+test("asks a turned face with glasses to take them off, and takes no frame for that turn", async () => {
   const camera = cameraFrames();
-  const images = await collectPoseGuardImages(prompt, new AbortController().signal, async (signal, measure) => {
-    const frame = await camera.readFrame(signal, measure);
+  const controller = new AbortController();
+  const stop = new Error("Received occlusion guidance");
+  const titles: string[] = [];
+  await expect(collectPoseGuardImages(prompt, controller.signal, async signal => {
+    const frame = await camera.readFrame(signal);
+    if (!frame.pose) return frame;
+    const turned = frame.pose.yaw !== 0 || frame.pose.pitch !== 0;
+    const occlusion = turned ? { ...clearFace, unoccluded: 0.01, glasses: 0.9 } : clearFace;
+    return { ...frame, pose: { ...frame.pose, occlusion } };
+  }, state => {
+    titles.push(state.title);
+    if (titles.filter(seen => seen === "Take your glasses off").length === 2) controller.abort(stop);
+  })).rejects.toBe(stop);
+  // The TEE checks occlusion on challenge frames too, so only the clear central frame was taken.
+  expect(camera.encoded).toEqual([2]);
+});
+
+test("a face without occlusion scores is left to the TEE", async () => {
+  const camera = cameraFrames();
+  const images = await collectPoseGuardImages(prompt, new AbortController().signal, async signal => {
+    const frame = await camera.readFrame(signal);
     return frame.pose ? { ...frame, pose: { ...frame.pose, occlusion: null } } : frame;
   }, () => {});
-  expect(images.centralPng[0]).toBe(2);
+  expect([images.centralPng, ...images.captures].map(frame => frame[0])).toEqual([2, 5, 8, 11]);
 });
 
 test("submits the attested capture once, resumes from the matching receipt and stores the credential", async () => {

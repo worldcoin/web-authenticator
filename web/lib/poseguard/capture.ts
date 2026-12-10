@@ -23,6 +23,7 @@ const PoseGuardPromptSchema = z.object({
 const GATE_TITLES: Partial<Record<PoseGate, string>> = {
   too_small: "Move closer",
   glasses: "Take your glasses off",
+  mask: "Take off your mask",
   occluded: "Keep your face clear",
 };
 const DIRECTIONS = ["right", "up and right", "up", "up and left", "left", "down and left", "down", "down and right"];
@@ -95,8 +96,7 @@ export async function preparePoseGuardCamera(video: HTMLVideoElement, signal: Ab
     return {
       close,
       signal: active,
-      /** `occlusion` also measures FaceEngine's occlusion scores, which only the central frame needs. */
-      async readFrame(signal: AbortSignal, occlusion = false): Promise<PoseFrame> {
+      async readFrame(signal: AbortSignal): Promise<PoseFrame> {
         while (video.readyState < 2 || video.currentTime === lastVideoTime) await pause(75, signal);
         signal.throwIfAborted();
         lastVideoTime = video.currentTime;
@@ -109,7 +109,7 @@ export async function preparePoseGuardCamera(video: HTMLVideoElement, signal: Ab
             if (signal.aborted) { bitmap.close(); signal.throwIfAborted(); }
             return bitmap;
           }), signal);
-          const observed = await abortable(detector.analyze(bitmap, timestamp, occlusion), signal);
+          const observed = await abortable(detector.analyze(bitmap, timestamp), signal);
           const stale = performance.now() - timestamp > SAMPLE_GAP_MS;
           return {
             timestamp,
@@ -137,7 +137,7 @@ export async function preparePoseGuardCamera(video: HTMLVideoElement, signal: Ab
 export async function collectPoseGuardImages(
   issuedPrompt: PoseGuardPrompt,
   signal: AbortSignal,
-  readFrame: (signal: AbortSignal, occlusion?: boolean) => Promise<PoseFrame>,
+  readFrame: (signal: AbortSignal) => Promise<PoseFrame>,
   update: (state: CaptureState) => void,
   observer?: PoseGuardCaptureObserver,
 ): Promise<PoseGuardImages> {
@@ -170,7 +170,7 @@ export async function collectPoseGuardImages(
       // Paint each new target before looking for a matching frame.
       await pause(75, active);
       while (accepted.length === completed) {
-        const frame = await readFrame(active, !target);
+        const frame = await readFrame(active);
         try {
           active.throwIfAborted();
           if (frame.timestamp <= lastTimestamp || frame.timestamp - lastTimestamp > SAMPLE_GAP_MS) alignedSince = undefined;
@@ -251,10 +251,11 @@ function poseGate(pose: PoseObservation | null, target: PoseTarget | null, [widt
   const pitchMatches = Math.abs(pitch - (target?.pitch ?? 0)) <= (target ? 8 : 10);
   if (!pitchMatches) return yawMatches ? "pitch" : "pitch_and_yaw";
   if (!yawMatches) return "yaw";
-  // The TEE's OcclusionModelValidator, which runs after its head pose check. Without scores the TEE alone decides.
-  const occlusion = !target && pose.occlusion ? occlusionFailure(pose.occlusion) : undefined;
-  if (occlusion) return occlusion === "glasses" ? "glasses" : "occluded";
-  return "aligned";
+  // The TEE runs OcclusionModelValidator on every PoseGuard frame, after its head pose check. Without scores the TEE
+  // alone decides.
+  const occlusion = pose.occlusion ? occlusionFailure(pose.occlusion) : undefined;
+  if (occlusion === "glasses" || occlusion === "mask") return occlusion;
+  return occlusion ? "occluded" : "aligned";
 }
 
 async function encodePng(frame: HTMLCanvasElement, signal: AbortSignal): Promise<Uint8Array> {

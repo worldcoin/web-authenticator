@@ -9,7 +9,6 @@ const KEPT_ATTEMPTS = 3;
 
 /** Quality checks the TEE worker (v0.3.0) runs that need models or filters the browser does not have. */
 export const TEE_ONLY_CHECKS: readonly string[] = [
-  "occlusion (glasses 0.6, mask 0.6, other 0.35)",
   "eyes closed (≤ 0.2)",
   "sharpness (3.084)",
   "over/underexposure (0.5309 / 0.2422)",

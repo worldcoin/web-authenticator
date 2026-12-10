@@ -25,7 +25,7 @@ self.onmessage = async ({ data }: MessageEvent<PoseWorkerRequest>) => {
       return;
     }
     try {
-      send({ type: "result", pose: await analyze(data.frame, data.occlusion) });
+      send({ type: "result", pose: await analyze(data.frame) });
     } finally {
       data.frame.close();
     }
@@ -82,7 +82,7 @@ async function loadModel(model: { url: string; bytes: number; sha256: string }) 
   return bytes;
 }
 
-async function analyze(frame: ImageBitmap, measureOcclusion: boolean): Promise<PoseObservation | null> {
+async function analyze(frame: ImageBitmap): Promise<PoseObservation | null> {
   if (!detector || !estimator) throw new Error("FaceEngine is not ready.");
   const { width, height } = frame;
   if (width < 1 || height < 1 || width > 4096 || height > 4096) throw new Error("Unsupported camera frame size.");
@@ -111,7 +111,6 @@ async function analyze(frame: ImageBitmap, measureOcclusion: boolean): Promise<P
         roll: eyeRoll(face.landmarks),
       };
     });
-    if (!measureOcclusion) return pose;
     const session = occlusion;
     const crop = session && occlusionInput(data, width, height, pose);
     return { ...pose, occlusion: session && crop ? await infer(session, crop, OCCLUSION_SIZE, readOcclusion) : null };

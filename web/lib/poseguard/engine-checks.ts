@@ -14,7 +14,7 @@ export const ENGINE_POSE_V1 = Object.freeze({
 
 export const ENGINE_ILLUMINATION_V1 = Object.freeze({ minMean: 40, maxMean: 200, maxVariance: 0.08 });
 
-// OcclusionModelValidator on the central frame. Sunglasses detection is off (exposure threshold 1.0), so a
+// OcclusionModelValidator on every PoseGuard frame. Sunglasses detection is off (exposure threshold 1.0), so a
 // glasses failure is always reported as glasses, and hair never fails.
 export const ENGINE_OCCLUSION_V1 = Object.freeze({ minUnoccluded: 0.05, maxGlasses: 0.6, maxMask: 0.6, maxOther: 0.35, maxHair: 1 });
 // OcclusionModel's crop: the face box widened by this fraction of its size on every side, then clipped to the image.
@@ -110,6 +110,7 @@ export function engineChecks(
       check("head_pose_validator", "HeadPoseRoll", Math.abs(angles.roll), `< ${maxRoll}°`, value => value < maxRoll),
     );
   }
+  if (pose.occlusion) checks.push(...occlusionChecks(pose.occlusion));
   if (pixels) {
     const { mean, variance } = faceIllumination(pixels, width, height, pose);
     const { minMean, maxMean, maxVariance } = ENGINE_ILLUMINATION_V1;
@@ -153,6 +154,18 @@ function alignmentCheck(box: Pick<PoseObservation, "left" | "top" | "right" | "b
   ];
   const closest = edges.reduce((nearest, edge) => edge.gap < nearest.gap ? edge : nearest);
   return check("face_alignment_validator", closest.reason, closest.gap, `≥ ${edgeMargin}`, value => value >= edgeMargin);
+}
+
+/** One row per OcclusionModelValidator limit. A row fails exactly when `occlusionFailure`, and so the capture gate, names it. */
+function occlusionChecks(scores: OcclusionScores): EngineCheck[] {
+  const { minUnoccluded, maxGlasses, maxMask, maxOther } = ENGINE_OCCLUSION_V1;
+  const failure = occlusionFailure(scores);
+  const limit = (max: number) => `≤ ${max}, or clear (${scores.unoccluded.toFixed(3)}) > ${minUnoccluded}`;
+  return [
+    check("occlusion_model_validator", "GlassesOcclusionDetected", scores.glasses, limit(maxGlasses), () => failure !== "glasses"),
+    check("occlusion_model_validator", "MaskOcclusionDetected", scores.mask, limit(maxMask), () => failure !== "mask"),
+    check("occlusion_model_validator", "OtherOcclusionDetected", scores.other, limit(maxOther), () => failure !== "other"),
+  ];
 }
 
 function check(name: string, reason: string, value: number, limit: string, passes: (value: number) => boolean): EngineCheck {
