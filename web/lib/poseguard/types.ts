@@ -25,3 +25,12 @@ export type PoseWorkerResponse =
   | { type: "ready" }
   | { type: "result"; pose: PoseObservation | null }
   | { type: "error"; message: string };
+
+export type PngWorkerRequest =
+  | { type: "init" }
+  | { type: "encode"; id: number; frame: ImageBitmap };
+
+export type PngWorkerResponse =
+  | { type: "ready" }
+  | { type: "png"; id: number; png: ArrayBuffer }
+  | { type: "error"; message: string };

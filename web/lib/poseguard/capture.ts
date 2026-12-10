@@ -6,10 +6,9 @@ import { isFaceTooSmall } from "../rgbnet";
 import { grabFrame, type CaptureState } from "../selfie-capture";
 import type { EngineTarget } from "./engine-checks";
 import type { ImageSize, PoseGate, PoseGuardImages, PoseGuardPrompt, PoseObservation, PoseTarget } from "./types";
-import { openPoseDetector } from "./worker";
+import { openPngEncoder, openPoseDetector } from "./worker";
 
 const CHALLENGE_TIMEOUT_MS = 45_000;
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const SAMPLE_GAP_MS = 1_000;
 // The TEE issues the prompt; WalletKit types it but does not check it at runtime.
 const PoseGuardPromptSchema = z.object({
@@ -26,6 +25,7 @@ export interface PoseFrame {
   pose: PoseObservation | null;
   stale?: boolean;
   dimensions: { stream?: ImageSize; png: ImageSize };
+  /** Copies the frame's pixels before it returns, so `release` may follow straight away, and encodes them in a worker. */
   png(signal: AbortSignal): Promise<Uint8Array>;
   release(): void;
 }
@@ -65,8 +65,9 @@ export async function preparePoseGuardCamera(video: HTMLVideoElement, signal: Ab
   try {
     active.throwIfAborted();
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("Open this page in a browser with camera access over HTTPS or localhost.");
-    const [detector] = await Promise.all([
+    const [detector, encoder] = await Promise.all([
       logPoseGuardStep("detector_initialize", () => openPoseDetector(active)),
+      logPoseGuardStep("encoder_initialize", () => openPngEncoder(active)),
       logPoseGuardStep("camera_open", () => abortable(navigator.mediaDevices.getUserMedia({
         audio: false, video: { facingMode: "user", width: { ideal: 1920 }, height: { ideal: 1080 } },
       }).then(async media => {
@@ -98,10 +99,7 @@ export async function preparePoseGuardCamera(video: HTMLVideoElement, signal: Ab
         const frame = grabFrame(video);
         const clear = () => { frame.width = frame.height = 0; };
         try {
-          const bitmap = await abortable(createImageBitmap(frame).then(bitmap => {
-            if (signal.aborted) { bitmap.close(); signal.throwIfAborted(); }
-            return bitmap;
-          }), signal);
+          const bitmap = await snapshot(frame, signal);
           const observed = await abortable(detector.analyze(bitmap, timestamp), signal);
           const stale = performance.now() - timestamp > SAMPLE_GAP_MS;
           return {
@@ -112,7 +110,7 @@ export async function preparePoseGuardCamera(video: HTMLVideoElement, signal: Ab
               stream: streamSize,
               png: [frame.width, frame.height],
             },
-            png: signal => encodePng(frame, signal),
+            png: async signal => encoder.encode(await snapshot(frame, signal), signal),
             release: clear,
           };
         } catch (error) {
@@ -246,14 +244,10 @@ function poseGate(pose: PoseObservation | null, target: PoseTarget | null, [widt
   return yawMatches ? "aligned" : "yaw";
 }
 
-async function encodePng(frame: HTMLCanvasElement, signal: AbortSignal): Promise<Uint8Array> {
-  const blob = await abortable(new Promise<Blob>((resolve, reject) => {
-    frame.toBlob(value => value ? resolve(value) : reject(new Error("Could not capture a PNG frame.")), "image/png");
-  }), signal);
-  if (blob.type !== "image/png" || blob.size < 1 || blob.size > MAX_IMAGE_BYTES) throw new Error("Camera PNG is outside the supported size.");
-  return abortable(blob.arrayBuffer().then(buffer => {
-    const bytes = new Uint8Array(buffer);
-    if (signal.aborted) { bytes.fill(0); signal.throwIfAborted(); }
-    return bytes;
+/** `createImageBitmap` copies a canvas's pixels before it returns, so the canvas may be cleared straight after. */
+function snapshot(canvas: HTMLCanvasElement, signal: AbortSignal): Promise<ImageBitmap> {
+  return abortable(createImageBitmap(canvas).then(bitmap => {
+    if (signal.aborted) { bitmap.close(); signal.throwIfAborted(); }
+    return bitmap;
   }), signal);
 }
