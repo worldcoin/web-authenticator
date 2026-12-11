@@ -15,7 +15,7 @@
     "typecheck": "bun run --cwd web typecheck && tsc -p tsconfig.test.json --noEmit && tsc -p tsconfig.tools.json --noEmit",
     "test": "bun test ./web/test ./packages ./tests",
     "test:web": "bun run --cwd web test",
-    "test:browser": "bun run build && playwright test -c tests/e2e/playwright.config.ts",
+    "test:browser": "bun run build && playwright test -c tests/integration/playwright.config.ts",
     "build:cf": "bun run build",
     "deploy:cf": "wrangler deploy",
     "cf:check": "wrangler deploy --dry-run"
@@ -38,5 +38,8 @@
     "typescript-eslint": "8.68.0",
     "viem": "2.58.0",
     "wrangler": "4.164.0"
+  },
+  "patchedDependencies": {
+    "viem@2.58.0": "patches/viem@2.58.0.patch"
   }
 }

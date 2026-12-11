@@ -16,6 +16,7 @@
     "vite-env.d.ts",
     "design/**/*",
     "components/**/*",
-    "lib/**/*"
+    "lib/**/*",
+    "verify/**/*"
   ]
 }
