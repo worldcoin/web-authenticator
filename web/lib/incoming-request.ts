@@ -9,8 +9,8 @@ import {
 	parsePayload,
 	validateSignature,
 	checkExpiry,
-	type ProofRequest,
 } from './proof-request'
+import type { ProofRequest } from '../schemas/proof-request'
 
 export type IncomingRequest = {
 	proof: ProofRequest

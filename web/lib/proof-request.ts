@@ -3,60 +3,21 @@ import { acceptsRequestEnvironment, type ProtocolEnvironment } from '../../confi
 import { currentProtocolEnvironment } from './environment'
 import { logRpLookupFailure } from './flow-logging'
 import { readRegisteredRp } from './rp-registry'
-import { hexToBytes, keccak256, stringToHex, verifyMessage, type Hex } from 'viem'
-import { z } from 'zod'
+import { hexToBytes, keccak256, stringToHex, verifyMessage } from 'viem'
+import {
+	PayloadMetadata,
+	PayloadOptions,
+	ProofProtocol,
+	Requirement,
+	Requirements,
+	type Constraint,
+	type Payload,
+	type ProofRequest,
+} from '../schemas/proof-request'
 
 const record = (value: unknown): value is Record<string, unknown> =>
 	typeof value === 'object' && value !== null && !Array.isArray(value)
-const hex = (value: unknown, size: number): value is Hex =>
-	typeof value === 'string' && new RegExp(`^0x[0-9a-fA-F]{${size * 2}}$`).test(value)
-const unsignedInteger = z.number().refine(value => Number.isSafeInteger(value) && value >= 0)
-const fixedHex = (size: number) => z.custom<Hex>(value => hex(value, size))
 
-const RequirementSchema = z.looseObject({
-	identifier: z.string().regex(/^[a-zA-Z0-9_-]{1,80}$/),
-	issuer_schema_id: unsignedInteger,
-	signal: z.string().regex(/^0x(?:[0-9a-f]{2})*$/i).refine(value => value.length <= 4098).nullish(),
-	genesis_issued_at_min: unsignedInteger.nullish(),
-	expires_at_min: unsignedInteger.nullish(),
-})
-const ProofProtocolSchema = z.looseObject({
-	version: z.literal(1),
-	proof_type: z.literal('uniqueness'),
-	session_id: z.null().optional(),
-})
-const ProofMetadataSchema = ProofProtocolSchema.extend({
-	id: z.string().refine(value => value.length > 0 && value.length <= 128),
-	rp_id: z.string().regex(/^rp_[0-9a-f]{1,16}$/i),
-	oprf_key_id: z.string().regex(/^0x[0-9a-f]{1,40}$/i),
-	nonce: fixedHex(32),
-	signature: fixedHex(65),
-	created_at: unsignedInteger,
-	expires_at: unsignedInteger,
-	action: fixedHex(32),
-})
-const PayloadMetadataSchema = z.looseObject({
-	app_id: z.string().regex(/^app_[0-9a-f]{32}$/i),
-	action: z.string().refine(value => value.length <= 1024),
-	environment: z.enum(['staging', 'sandbox', 'production']),
-	proof_request: ProofMetadataSchema,
-})
-const PayloadOptionsSchema = z.object({
-	require_user_presence: z.boolean().optional(),
-	identity_attributes: z.custom<unknown[]>(Array.isArray).nullish(),
-	return_to_url: z.string().optional(),
-})
-const RequirementsSchema = z.custom<unknown[]>(value => Array.isArray(value) && value.length >= 1 && value.length <= 32)
-
-export type Requirement = z.infer<typeof RequirementSchema>
-export type Constraint = string | { any: Constraint[] } | { all: Constraint[] }
-export type ProofRequest = z.infer<typeof ProofMetadataSchema> & {
-	proof_requests: Requirement[]
-	constraints?: Constraint | null
-}
-export type Payload = z.infer<typeof PayloadMetadataSchema> & z.infer<typeof PayloadOptionsSchema> & {
-	proof_request: ProofRequest
-}
 /** The request is past its signed expiry, or the bridge no longer holds it. */
 export class RequestExpiredError extends Error {}
 
@@ -74,19 +35,19 @@ export function parsePayload(json: string, environment = currentProtocolEnvironm
 	if (json.length > 131072) throw new Error('Request payload is too large.')
 	const p: unknown = JSON.parse(json)
 	if (!record(p) || !acceptsRequestEnvironment(p.environment, environment)) throw new Error(`This authenticator accepts ${environment} requests only.`)
-	if (!ProofProtocolSchema.safeParse(p.proof_request).success)
+	if (!ProofProtocol.safeParse(p.proof_request).success)
 		throw new Error('Only World ID 4.0 uniqueness requests are supported by this web authenticator.')
-	const parsed = PayloadMetadataSchema.safeParse(p)
+	const parsed = PayloadMetadata.safeParse(p)
 	if (!parsed.success) throw new Error('Malformed World ID request metadata.')
 	const r = parsed.data.proof_request
 	if (BigInt(r.action) !== BigInt(keccak256(stringToHex(parsed.data.action))) >> BigInt(8))
 		throw new Error('The displayed action does not match the signed action.')
-	const requirements = RequirementsSchema.safeParse(r.proof_requests)
+	const requirements = Requirements.safeParse(r.proof_requests)
 	if (!requirements.success) throw new Error('Invalid credential requirements.')
 	const ids = new Set<string>()
 	const proofRequests: Requirement[] = []
 	for (const item of requirements.data) {
-		const requirement = RequirementSchema.safeParse(item)
+		const requirement = Requirement.safeParse(item)
 		if (!requirement.success || ids.has(requirement.data.identifier))
 			throw new Error('Malformed credential requirement.')
 		ids.add(requirement.data.identifier)
@@ -104,13 +65,13 @@ export function parsePayload(json: string, environment = currentProtocolEnvironm
 		return 'any' in node ? { any: parsedChildren } : { all: parsedChildren }
 	}
 	const constraints = r.constraints == null ? r.constraints : constraint(r.constraints)
-	const requireUserPresence = PayloadOptionsSchema.shape.require_user_presence.safeParse(p.require_user_presence)
+	const requireUserPresence = PayloadOptions.shape.require_user_presence.safeParse(p.require_user_presence)
 	if (!requireUserPresence.success)
 		throw new Error('Invalid user presence requirement.')
-	const identityAttributes = PayloadOptionsSchema.shape.identity_attributes.safeParse(p.identity_attributes)
+	const identityAttributes = PayloadOptions.shape.identity_attributes.safeParse(p.identity_attributes)
 	if (!identityAttributes.success)
 		throw new Error('Invalid identity attribute requirements.')
-	const returnToUrl = PayloadOptionsSchema.shape.return_to_url.safeParse(p.return_to_url)
+	const returnToUrl = PayloadOptions.shape.return_to_url.safeParse(p.return_to_url)
 	if (!returnToUrl.success) throw new Error('Invalid return URL.')
 	const payload: Payload = {
 		...parsed.data,

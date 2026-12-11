@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 import { encodeFunctionResult, keccak256, parseAbi, stringToHex, hexToBytes, zeroAddress, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { WORLD_CHAIN_RPC_URL } from "../../../config/environment";
-import type { Payload } from "../../../web/lib/proof-request";
+import type { Payload } from "../../../web/schemas/proof-request";
 
 // Public, deterministic test-only signing key. Never used against an actual registry.
 const signer = privateKeyToAccount(`0x${"1".padStart(64, "0")}`);

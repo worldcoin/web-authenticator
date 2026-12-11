@@ -1,12 +1,8 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
 import type { CredentialMetadata } from '../lib/walletkit'
-import {
-	credentialAvailability,
-	credentialRequirementsLabel,
-	type ProofRequest,
-	type Constraint,
-} from '../lib/proof-request'
+import { credentialAvailability, credentialRequirementsLabel } from '../lib/proof-request'
+import type { Constraint, ProofRequest } from '../schemas/proof-request'
 
 const request = (constraints?: Constraint): ProofRequest => ({
 	id: 'test',
