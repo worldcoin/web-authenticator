@@ -1,7 +1,6 @@
 import { expect, spyOn, test } from 'bun:test'
 import {
 	type EnrollmentReceipt,
-	type SignupServiceOptions,
 	SignupServiceError,
 	getEnrollmentStatus,
 	getIdentityStatus,
@@ -9,13 +8,17 @@ import {
 	submitEnrollment,
 } from '../lib/signup-service'
 import type { EnrollmentCapture } from '../lib/enrollment-contract'
+import { ENROLLMENT_NONCE, enrollmentChallengeToken } from './fixtures/enrollment'
 
 const SUB = '0x123abc'
 const CAPTURE_ID = '01234567-89ab-4cde-8f01-23456789abcd'
-const CHALLENGE_ID = '01234567-89ab-4cde-8f01-23456789abce'
-const ENDPOINT = 'https://app.stage.face.worldcoin.org/api/v2/identity'
+const AUDIENCE = 'https://app.stage.face.worldcoin.org'
+const ENDPOINT = AUDIENCE + '/api/v2/identity'
+const challenge = {
+	token: enrollmentChallengeToken(), nonce: ENROLLMENT_NONCE, expiresAt: Math.floor(Date.now() / 1000) + 3600,
+}
 const proofCbor = new Uint8Array([0xa1, 0x00, 0x43, 0x00, 0x80, 0xff])
-const authorization = { challengeId: CHALLENGE_ID, proofCbor }
+const authorization = { challenge, proofCbor }
 
 function capture(): EnrollmentCapture {
 	return {
@@ -42,8 +45,8 @@ function statusWire(status = 'ENROLLMENT_IN_PROGRESS', extra: Record<string, unk
 	}
 }
 
-function options(signal = new AbortController().signal): SignupServiceOptions {
-	return { endpoint: ENDPOINT, signal }
+function options(signal = new AbortController().signal) {
+	return { endpoint: ENDPOINT, audience: AUDIENCE, signal }
 }
 
 async function withFetch(
@@ -55,30 +58,49 @@ async function withFetch(
 	try { await run() } finally { mocked.mockRestore() }
 }
 
-test('submits unchanged attested fields, a raw CBOR file, and only the Nitro header', async () => {
+test('signs the exact upload carrying the attested fields, challenge token and raw CBOR', async () => {
 	const bundle = capture()
-	const wire = {}
+	const proxy = 'http://127.0.0.1:4173/api/v2/identity'
 	let calls = 0
 	await withFetch(async (url, init) => {
 		calls++
-		expect(url.href).toBe(ENDPOINT)
+		expect(url.href).toBe(proxy)
 		expect(init.method).toBe('PUT')
 		expect(init.credentials).toBe('omit')
 		expect(init.redirect).toBe('error')
 		expect(init.cache).toBe('no-store')
 		const headers = new Headers(init.headers)
-		expect([...headers]).toEqual([['x-nitro-attestation', bundle.attestation_header]])
-		const body = init.body as FormData
-		expect([...body.keys()]).toEqual([...bundle.fields.map(field => field.name), 'world_id_challenge_id', 'world_id_ownership_proof'])
+		expect(headers.get('x-nitro-attestation')).toBe(bundle.attestation_header)
+		const bytes = init.body as ArrayBuffer
+		const [protectedHeader, payload, signature] = headers.get('x-web-request-proof')!.split('.')
+		const header = JSON.parse(Buffer.from(protectedHeader, 'base64url').toString('utf8'))
+		const claims = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8'))
+		expect(header).toEqual({
+			alg: 'ES256', typ: 'world-id-web-request-v1+jwt',
+			jwk: { kty: 'EC', crv: 'P-256', x: expect.any(String), y: expect.any(String) },
+		})
+		expect(claims).toEqual({
+			aud: AUDIENCE, method: 'PUT', target: '/api/v2/identity', iat: expect.any(Number),
+			content_type: headers.get('content-type'),
+			body_sha256: Buffer.from(await crypto.subtle.digest('SHA-256', bytes)).toString('base64url'),
+		})
+		expect(Math.abs(claims.iat - Math.floor(Date.now() / 1000))).toBeLessThan(5)
+		const key = await crypto.subtle.importKey('jwk', header.jwk, { name: 'ECDSA', namedCurve: 'P-256' }, false, ['verify'])
+		expect(await crypto.subtle.verify({ name: 'ECDSA', hash: 'SHA-256' }, key,
+			Buffer.from(signature, 'base64url'), new TextEncoder().encode(protectedHeader + '.' + payload))).toBe(true)
+		const body = await new Response(bytes, { headers }).formData()
+		expect([...body.keys()]).toEqual([...bundle.fields.map(field => field.name), 'world_id_challenge_token', 'world_id_ownership_proof'])
 		for (const field of bundle.fields) expect(body.get(field.name)).toBe(field.value)
-		expect(body.get('world_id_challenge_id')).toBe(CHALLENGE_ID)
+		expect(body.get('world_id_challenge_token')).toBe(challenge.token)
 		const file = body.get('world_id_ownership_proof') as File
 		expect(file.name).toBe('ownership-proof.cbor')
-		expect(file.type).toBe('application/cbor')
+		expect(Buffer.from(bytes).toString('latin1')).toContain(
+			'name="world_id_ownership_proof"; filename="ownership-proof.cbor"\r\nContent-Type: application/cbor\r\n',
+		)
 		expect(new Uint8Array(await file.arrayBuffer())).toEqual(proofCbor)
-		return Response.json(wire, { status: 202 })
+		return Response.json({}, { status: 202 })
 	}, async () => {
-		expect(await submitEnrollment(bundle, authorization, options())).toEqual(receipt())
+		expect(await submitEnrollment(bundle, authorization, { ...options(), endpoint: proxy })).toEqual(receipt())
 	})
 	expect(calls).toBe(1)
 })
@@ -88,9 +110,8 @@ test('rejects malformed capture, authorization and endpoints before making a req
 	await withFetch(() => { calls++; return Response.json({}, { status: 202 }) }, async () => {
 		await expect(submitEnrollment({ ...capture(), fields: [] }, authorization, options())).rejects.toBeInstanceOf(TypeError)
 		for (const invalid of [
-			{ challengeId: 'not-a-uuid', proofCbor },
-			{ challengeId: CHALLENGE_ID, proofCbor: new Uint8Array() },
-			{ challengeId: CHALLENGE_ID, proofCbor: new Uint8Array(768 * 1024 + 1) },
+			{ challenge, proofCbor: new Uint8Array() },
+			{ challenge, proofCbor: new Uint8Array(768 * 1024 + 1) },
 		]) await expect(submitEnrollment(capture(), invalid, options())).rejects.toBeInstanceOf(TypeError)
 		for (const endpoint of [
 			'http://app.stage.face.worldcoin.org/api/v2/identity',
@@ -110,6 +131,24 @@ test('rejects malformed acceptance bodies as unconfirmed submissions', async () 
 				message: 'Enrollment submission could not be confirmed. Keep this capture and check its status.',
 			})
 		})
+	}
+})
+
+test('expires or fails to sign before marking the capture as submitted', async () => {
+	const unavailable = new Error('Signing failed')
+	const sign = spyOn(crypto.subtle, 'sign').mockRejectedValueOnce(unavailable)
+	let calls = 0
+	const markSent = () => { calls++ }
+	try {
+		await withFetch(() => { calls++; return Response.json({}, { status: 202 }) }, async () => {
+			await expect(submitEnrollment(capture(), authorization, options(), markSent)).rejects.toBe(unavailable)
+			await expect(submitEnrollment(capture(), {
+				...authorization, challenge: { ...challenge, expiresAt: Math.floor(Date.now() / 1000) },
+			}, options(), markSent)).rejects.toThrow('enrollment challenge expired')
+		})
+		expect(calls).toBe(0)
+	} finally {
+		sign.mockRestore()
 	}
 })
 
@@ -160,10 +199,16 @@ test('surfaces a retryable submit error without replaying its consumed ownership
 	}
 })
 
-test('an ambiguous submission reports that a fresh proof is required and is not retried', async () => {
+test('an ambiguous submission is sent once and leaves its capture receipt available to poll', async () => {
 	let calls = 0
-	await withFetch(() => { calls++; throw new TypeError('connection lost') }, async () => {
-		await expect(submitEnrollment(capture(), authorization, options())).rejects.toMatchObject({ code: 'request_failed', retryable: true })
+	let submitted: EnrollmentReceipt | undefined
+	await withFetch(() => {
+		calls++
+		expect(submitted).toEqual(receipt())
+		throw new TypeError('connection lost')
+	}, async () => {
+		await expect(submitEnrollment(capture(), authorization, options(), value => { submitted = value }))
+			.rejects.toMatchObject({ code: 'request_failed', retryable: true })
 	})
 	expect(calls).toBe(1)
 })
@@ -217,7 +262,7 @@ test('rejects raw database states, mismatched captures and invalid successful cr
 		null, [], 'status', { status: null }, { status: 'NewStatus' },
 		{ status: 'NEW', enrollment_status: 42 },
 		...['Received', 'InProgress', 'PendingActivation', 'Completed', 'Failed', 'Error', 'Expired'].map(status => statusWire(status)),
-		statusWire('ENROLLMENT_IN_PROGRESS', { capture_id: CHALLENGE_ID }),
+		statusWire('ENROLLMENT_IN_PROGRESS', { capture_id: '01234567-89ab-4cde-8f01-23456789abce' }),
 		statusWire('ENROLLMENT_IN_PROGRESS', { capture_id: 42 }),
 		...[undefined, null, 42, '', 'not base64', 'AB=='].map(credential => statusWire('ENROLLMENT_UNIQUE_SUCCESSFUL', { credential })),
 		{ status: 'VERIFIED', last_successful_capture_id: 42 },

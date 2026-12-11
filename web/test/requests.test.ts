@@ -42,6 +42,23 @@ test("fetches, decrypts and validates a real-format RP request; encrypts the mat
   expect(f.sent[1]).toEqual({ error_code: "verification_rejected" });
   await expect(incoming!.deliver(JSON.stringify({ ...response, id: "wrong" }), signal())).rejects.toThrow("mismatched");
 });
+
+test("cancels an oversized bridge response before parsing it", async () => {
+  const { encrypted } = await fixture();
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(262_144));
+      controller.enqueue(Uint8Array.of(1));
+    },
+    cancel() { cancelled = true; },
+  });
+  spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(body));
+  await expect(loadIncomingRequest("http://localhost" + encrypted.query, signal(), () => {}))
+    .rejects.toThrow("bridge response is too large");
+  expect(cancelled).toBe(true);
+});
+
 test("the public flow accepts Selfie requests but rejects other schemas, mixed alternatives and unsupported requirements", async () => {
   const f = await fixture();
   const incoming = (await loadIncomingRequest("http://localhost" + f.encrypted.query, signal(), () => {}))!;
