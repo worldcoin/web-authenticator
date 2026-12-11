@@ -9,6 +9,6 @@ export function parseProofResponse(json: string): ProofResponse {
 		throw new Error(message)
 	}
 	const parsed = ProofResponse.safeParse(value)
-	if (!parsed.success || parsed.data.error) throw new Error(message)
+	if (!parsed.success) throw new Error(message)
 	return parsed.data
 }

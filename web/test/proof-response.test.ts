@@ -13,6 +13,26 @@ test('proof response parsing preserves encoded material, claims and additive met
 	}
 })
 
+test('proof response parsing accepts a null error but rejects even an empty error string', () => {
+	const source = proofResponse()
+	const success = { ...source, error: null }
+	expect(parseProofResponse(JSON.stringify(success))).toEqual(success)
+	expect(() => parseProofResponse(JSON.stringify({ ...source, error: '' }))).toThrow('WalletKit returned an invalid proof response.')
+})
+
+test('nullifiers must be canonical BN254 scalar field elements', () => {
+	const modulus = 21888242871839275222246405745257275088548364400416034343698204186575808495617n
+	const source = proofResponse()
+	const response = (nullifier: string) => JSON.stringify({
+		...source, responses: [{ ...source.responses[0], nullifier }],
+	})
+	const largest = 'nil_' + (modulus - 1n).toString(16)
+	expect(parseProofResponse(response(largest)).responses[0].nullifier).toBe(largest)
+	for (const invalid of ['nil_' + modulus.toString(16), 'nil_' + 'f'.repeat(64), 'nil_' + 'g'.repeat(64)]) {
+		expect(() => parseProofResponse(response(invalid))).toThrow('WalletKit returned an invalid proof response.')
+	}
+})
+
 test('proof response parsing rejects malformed success bodies without exposing their contents', () => {
 	const source = proofResponse()
 	const invalidItems = [
