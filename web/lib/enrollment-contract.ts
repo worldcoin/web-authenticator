@@ -1,20 +1,9 @@
-import { keccak256, stringToHex } from "viem";
 import { z } from "zod";
 
 export interface EnrollmentCapture {
   readonly fields: readonly Readonly<{ name: string; value: string }>[];
   readonly attestation_header: string;
 }
-
-export interface EnrollmentChallenge {
-  readonly challenge_id: string;
-  readonly nonce: string;
-  readonly challenge_type: "enrollment";
-  readonly expires_at: string;
-}
-
-// PVS uses FieldElement::from_arbitrary_raw_bytes(b"enrollment"): Keccak-256 >> 8 as 32 bytes.
-export const ENROLLMENT_CONTEXT = `0x${(BigInt(keccak256(stringToHex("enrollment"))) >> 8n).toString(16).padStart(64, "0")}`;
 
 const FIELDS = [
   "contract_version", "sub", "capture_id", "timestamp",
@@ -29,15 +18,6 @@ export const EnrollmentCaptureSchema: z.ZodType<EnrollmentCapture> = z.object({
     value: z.string().min(1).refine(value => new TextEncoder().encode(value).length <= 8192),
   })).length(FIELDS.length),
   attestation_header: z.string().refine(value => canonicalBase64(value, 1, 12_000)),
-});
-
-const EnrollmentChallengeSchema: z.ZodType<EnrollmentChallenge> = z.object({
-  challenge_id: z.string().refine(isCanonicalUuid),
-  nonce: z.string().regex(/^0x[0-9a-f]{64}$/),
-  challenge_type: z.literal("enrollment"),
-  expires_at: z.string()
-    .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/)
-    .refine(value => Number.isFinite(Date.parse(value))),
 });
 
 /** Validate the invariants of a schema-parsed capture without normalizing attested fields. */
@@ -64,13 +44,6 @@ export function validateEnrollmentCapture(value: EnrollmentCapture): { sub: stri
     }
   }
   return { sub, captureId };
-}
-
-export function parseEnrollmentChallenge(value: unknown, now = Date.now()): EnrollmentChallenge {
-  const parsed = EnrollmentChallengeSchema.safeParse(value);
-  if (!parsed.success) throw new TypeError("Invalid enrollment ownership challenge");
-  if (Date.parse(parsed.data.expires_at) <= now) throw new Error("Enrollment ownership challenge expired; obtain a fresh challenge");
-  return parsed.data;
 }
 
 export function isCanonicalUuid(value: unknown): value is string {
