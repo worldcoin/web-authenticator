@@ -34,6 +34,58 @@ if (!("bun" in process.versions)) {
     await openSelfieRequest(page);
     await expect(page.getByText("The authenticator could not load its wallet engine.")).toBeVisible();
   });
+
+  for (const entry of ["/", "/verify"] as const) {
+    test(`${entry} verifies WASM during passkey and waits to start the worker`, async ({ page }) => {
+      const flow = recordWalletFlow(page);
+      let downloads = 0;
+      page.on("request", request => {
+        if (new URL(request.url()).pathname.endsWith(".wasm.gzip.bin")) downloads++;
+      });
+      await openWithHeldPasskey(page, entry);
+      await expect.poll(() => flow.steps).toContain("walletkit.wasm_load completed");
+      expect(page.workers()).toHaveLength(0);
+      expect(flow.steps).not.toContain("walletkit.worker_initialize started");
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent("test-passkey", { detail: true })));
+      await flow.settled;
+      expect(downloads).toBe(1);
+      const passkey = entry === "/" ? "passkey.unlock_prf" : "passkey.create";
+      expect(flow.steps).toContain(`${passkey} completed`);
+      expect(flow.steps.indexOf("walletkit.worker_initialize started")).toBeGreaterThan(flow.steps.indexOf(`${passkey} completed`));
+      if (await hasPrivateFileSystem(page)) expect(flow.steps).toContain("walletkit.storage_open completed");
+    });
+
+    test(`${entry} cancels WASM loading when the passkey is dismissed`, async ({ page }) => {
+      await page.addInitScript(() => {
+        window.fetch = new Proxy(window.fetch, {
+          apply(fetchOriginal, receiver, args: Parameters<typeof window.fetch>) {
+            const [input, init] = args;
+            if (!String(input).endsWith(".wasm.gzip.bin")) return Reflect.apply(fetchOriginal, receiver, args);
+            return new Promise((_resolve, reject) => {
+              document.documentElement.dataset.wasmPending = "true";
+              const signal = init?.signal;
+              signal?.addEventListener("abort", () => {
+                document.documentElement.dataset.wasmCancelled = "true";
+                reject(signal.reason);
+              }, { once: true });
+            });
+          },
+        });
+      });
+      const flow = recordWalletFlow(page);
+      await openWithHeldPasskey(page, entry);
+      await expect(page.locator("html")).toHaveAttribute("data-wasm-pending", "true");
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent("test-passkey", { detail: false })));
+      await expect(page.locator("html")).toHaveAttribute("data-wasm-cancelled", "true");
+      expect(page.workers()).toHaveLength(0);
+      expect(flow.steps).not.toContain("walletkit.worker_initialize started");
+      await expect.poll(() => flow.failures).toContain("walletkit.wasm_load (AbortError)");
+      expect(flow.failures.every(failure =>
+        failure === "walletkit.wasm_load (AbortError)" ||
+        /^passkey\.(unlock_prf|create) \(NotAllowedError\)$/.test(failure),
+      )).toBe(true);
+    });
+  }
 }
 
 type FlowStep = { step?: string; status?: string; category?: string };
@@ -65,4 +117,34 @@ async function flowStep(message: ConsoleMessage): Promise<FlowStep | undefined> 
 
 function hasPrivateFileSystem(page: Page): Promise<boolean> {
   return page.evaluate(() => navigator.storage.getDirectory().then(() => true, () => false));
+}
+
+async function openWithHeldPasskey(page: Page, entry: "/" | "/verify") {
+  const hold = () => page.evaluate(() => {
+    const get = navigator.credentials.get.bind(navigator.credentials);
+    const create = navigator.credentials.create.bind(navigator.credentials);
+    const prompt = async () => {
+      const accepted = await new Promise<boolean>(resolve => {
+        window.addEventListener("test-passkey", event => resolve((event as CustomEvent<boolean>).detail), { once: true });
+        document.documentElement.dataset.passkeyPending = "true";
+      });
+      if (!accepted) throw new DOMException("Passkey dismissed", "NotAllowedError");
+    };
+    navigator.credentials.get = async options => {
+      await prompt();
+      return get(options);
+    };
+    navigator.credentials.create = async options => {
+      await prompt();
+      return create(options);
+    };
+  });
+  if (entry === "/verify") {
+    await openSelfieRequest(page, "", "", hold);
+  } else {
+    await page.goto("/");
+    await hold();
+    await page.getByRole("button", { name: "Sign in with passkey" }).click();
+  }
+  await expect(page.locator("html")).toHaveAttribute("data-passkey-pending", "true");
 }

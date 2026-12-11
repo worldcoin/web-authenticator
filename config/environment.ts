@@ -1,6 +1,7 @@
 export type ProtocolEnvironment = "staging" | "production";
 export const WALLET_REGIONS = ["us", "eu", "ap"] as const;
 export type WalletRegion = typeof WALLET_REGIONS[number];
+export const WEB_ENROLLMENT_CHALLENGE_PATH = "/api/v4/zkp/web-challenge/enrollment";
 
 /** A reviewed `worldcoin/tee-apps` selfie-enrollment client release policy. */
 export interface SelfieEnrollmentPolicy {
@@ -17,6 +18,8 @@ export interface EnvironmentConfig {
   readonly rpRegistry: `0x${string}`;
   /** Signup-service origin for capture submission and credential polling. */
   readonly signupServiceOrigin: string;
+  /** Public proof-verification origin that issues signed web enrollment challenges. */
+  readonly webChallengeOrigin: string | null;
   /** App backend's PostHog fuzzy batch endpoint. */
   readonly posthogBatchUrl: string;
   /** Origins the page may connect to besides 'self'; becomes CSP `connect-src`. */
@@ -59,6 +62,7 @@ export const ENVIRONMENTS: Readonly<Record<ProtocolEnvironment, EnvironmentConfi
     // Source: world-id-deploy/developer-portal/stacks/web/parameters.ts.
     rpRegistry: "0x37d2462fE7B4a07987263AAd062C6593C4f567b9",
     signupServiceOrigin: "https://app.stage.face.worldcoin.org",
+    webChallengeOrigin: "https://world-id-proof-verification-web.stage.orb.worldcoin.org",
     posthogBatchUrl: "https://app-backend.worldcoin.dev/public/v1/posthog/fuzzy-capture/batch",
     connectSrc: Object.freeze([
       "https://gateway.id-infra.worldcoin.dev",
@@ -79,6 +83,7 @@ export const ENVIRONMENTS: Readonly<Record<ProtocolEnvironment, EnvironmentConfi
     appOrigin: "https://web.world.org",
     rpRegistry: "0xD9A213A92Bca460D56cDbBF4d775b48fB5925BbC",
     signupServiceOrigin: "https://app.face.worldcoin.org",
+    webChallengeOrigin: null,
     posthogBatchUrl: "https://app-backend.toolsforhumanity.com/public/v1/posthog/fuzzy-capture/batch",
     connectSrc: Object.freeze([
       "https://gateway.id-infra.world.org",
@@ -101,7 +106,8 @@ export function connectSources(environment: ProtocolEnvironment): readonly strin
   const config = ENVIRONMENTS[environment];
   const endpoint = config.selfieEnrollment ? new URL(config.selfieEnrollment.endpoint) : undefined;
   const tee = endpoint ? [`${endpoint.protocol}//${endpoint.host}`] : [];
-  return [...SHARED_CONNECT_SRC, ...config.connectSrc, config.signupServiceOrigin, config.posthogBatchUrl, ...tee];
+  const challenge = config.webChallengeOrigin ? [config.webChallengeOrigin] : [];
+  return [...SHARED_CONNECT_SRC, ...config.connectSrc, config.signupServiceOrigin, config.posthogBatchUrl, ...tee, ...challenge];
 }
 
 export function parseAppEnvironment(value: unknown): ProtocolEnvironment {
