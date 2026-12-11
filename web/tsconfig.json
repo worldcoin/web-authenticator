@@ -17,6 +17,7 @@
     "design/**/*",
     "components/**/*",
     "lib/**/*",
+    "schemas/**/*",
     "verify/**/*"
   ]
 }
