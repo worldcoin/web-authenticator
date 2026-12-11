@@ -1,13 +1,10 @@
 import { expect, spyOn, test } from 'bun:test'
 import {
-	type EnrollmentReceipt,
 	SignupServiceError,
-	getEnrollmentStatus,
-	getIdentityStatus,
-	pollEnrollment,
-	submitEnrollment,
-} from '../lib/signup-service'
-import type { EnrollmentCapture } from '../lib/enrollment-contract'
+	PoPFaceApiClient,
+} from '../lib/oxide-web/face-api-client'
+import type { EnrollmentReceipt } from '../schemas/face-api'
+import type { EnrollmentCapture } from '../schemas/face-enrollment'
 import { ENROLLMENT_NONCE, enrollmentChallengeToken } from './fixtures/enrollment'
 
 const SUB = '0x123abc'
@@ -45,9 +42,8 @@ function statusWire(status = 'ENROLLMENT_IN_PROGRESS', extra: Record<string, unk
 	}
 }
 
-function options(signal = new AbortController().signal) {
-	return { endpoint: ENDPOINT, audience: AUDIENCE, signal }
-}
+const faceApi = new PoPFaceApiClient(ENDPOINT, AUDIENCE)
+const signal = () => new AbortController().signal
 
 async function withFetch(
 	respond: (url: URL, init: RequestInit) => Response | Promise<Response>,
@@ -100,7 +96,7 @@ test('signs the exact upload carrying the attested fields, challenge token and r
 		expect(new Uint8Array(await file.arrayBuffer())).toEqual(proofCbor)
 		return Response.json({}, { status: 202 })
 	}, async () => {
-		expect(await submitEnrollment(bundle, authorization, { ...options(), endpoint: proxy })).toEqual(receipt())
+		expect(await new PoPFaceApiClient(proxy, AUDIENCE).sendFaceEnrollmentPayload(bundle, authorization, signal())).toEqual(receipt())
 	})
 	expect(calls).toBe(1)
 })
@@ -108,17 +104,17 @@ test('signs the exact upload carrying the attested fields, challenge token and r
 test('rejects malformed capture, authorization and endpoints before making a request', async () => {
 	let calls = 0
 	await withFetch(() => { calls++; return Response.json({}, { status: 202 }) }, async () => {
-		await expect(submitEnrollment({ ...capture(), fields: [] }, authorization, options())).rejects.toBeInstanceOf(TypeError)
+		await expect(faceApi.sendFaceEnrollmentPayload({ ...capture(), fields: [] }, authorization, signal())).rejects.toBeInstanceOf(TypeError)
 		for (const invalid of [
 			{ challenge, proofCbor: new Uint8Array() },
 			{ challenge, proofCbor: new Uint8Array(768 * 1024 + 1) },
-		]) await expect(submitEnrollment(capture(), invalid, options())).rejects.toBeInstanceOf(TypeError)
+		]) await expect(faceApi.sendFaceEnrollmentPayload(capture(), invalid, signal())).rejects.toBeInstanceOf(TypeError)
 		for (const endpoint of [
 			'http://app.stage.face.worldcoin.org/api/v2/identity',
 			ENDPOINT + '?redirect=https://other.example', ENDPOINT + '#fragment',
 			'https://user:password@app.stage.face.worldcoin.org/api/v2/identity',
 			'https://app.stage.face.worldcoin.org/api/v1/identity',
-		]) await expect(submitEnrollment(capture(), authorization, { ...options(), endpoint })).rejects.toBeInstanceOf(TypeError)
+		]) await expect(new PoPFaceApiClient(endpoint, AUDIENCE).sendFaceEnrollmentPayload(capture(), authorization, signal())).rejects.toBeInstanceOf(TypeError)
 	})
 	expect(calls).toBe(0)
 })
@@ -126,7 +122,7 @@ test('rejects malformed capture, authorization and endpoints before making a req
 test('rejects malformed acceptance bodies as unconfirmed submissions', async () => {
 	for (const wire of [null, [], 'receipt', 42]) {
 		await withFetch(() => Response.json(wire, { status: 202 }), async () => {
-			await expect(submitEnrollment(capture(), authorization, options())).rejects.toMatchObject({
+			await expect(faceApi.sendFaceEnrollmentPayload(capture(), authorization, signal())).rejects.toMatchObject({
 				code: 'invalid_response', retryable: true, status: 202,
 				message: 'Enrollment submission could not be confirmed. Keep this capture and check its status.',
 			})
@@ -141,10 +137,10 @@ test('expires or fails to sign before marking the capture as submitted', async (
 	const markSent = () => { calls++ }
 	try {
 		await withFetch(() => { calls++; return Response.json({}, { status: 202 }) }, async () => {
-			await expect(submitEnrollment(capture(), authorization, options(), markSent)).rejects.toBe(unavailable)
-			await expect(submitEnrollment(capture(), {
+			await expect(faceApi.sendFaceEnrollmentPayload(capture(), authorization, signal(), markSent)).rejects.toBe(unavailable)
+			await expect(faceApi.sendFaceEnrollmentPayload(capture(), {
 				...authorization, challenge: { ...challenge, expiresAt: Math.floor(Date.now() / 1000) },
-			}, options(), markSent)).rejects.toThrow('enrollment challenge expired')
+			}, signal(), markSent)).rejects.toThrow('enrollment challenge expired')
 		})
 		expect(calls).toBe(0)
 	} finally {
@@ -156,15 +152,15 @@ test('handles v1-compatible empty errors and rate limits without replaying PUT',
 	for (const status of [400, 401, 408, 409, 413, 422, 500, 503]) {
 		let calls = 0
 		await withFetch(() => { calls++; return new Response(null, { status }) }, async () => {
-			await expect(submitEnrollment(capture(), authorization, options())).rejects.toMatchObject({
+			await expect(faceApi.sendFaceEnrollmentPayload(capture(), authorization, signal())).rejects.toMatchObject({
 				code: 'http_error', status, retryable: status === 408 || status >= 500,
 			})
-			await expect(getEnrollmentStatus(receipt(), options())).rejects.toMatchObject({ code: 'http_error', status })
+			await expect(faceApi.getEnrollmentStatus(receipt(), signal())).rejects.toMatchObject({ code: 'http_error', status })
 		})
 		expect(calls).toBe(2)
 	}
 	await withFetch(() => Response.json({ error: 'RATE_LIMIT_EXCEEDED' }, { status: 429 }), async () => {
-		await expect(submitEnrollment(capture(), authorization, options())).rejects.toMatchObject({
+		await expect(faceApi.sendFaceEnrollmentPayload(capture(), authorization, signal())).rejects.toMatchObject({
 			code: 'RATE_LIMIT_EXCEEDED', status: 429, retryable: true,
 		})
 	})
@@ -177,9 +173,9 @@ test('accepts canonical UUID-shaped capture identifiers without a fixed version'
 	await withFetch((_url, init) => init.method === 'PUT'
 		? Response.json({}, { status: 202 })
 		: Response.json(statusWire('ENROLLMENT_NOT_UNIQUE', { capture_id: captureId })), async () => {
-		const accepted = await submitEnrollment(bundle, authorization, options())
+		const accepted = await faceApi.sendFaceEnrollmentPayload(bundle, authorization, signal())
 		expect(accepted).toEqual({ sub: SUB, captureId })
-		expect(await getEnrollmentStatus(accepted, options())).toEqual({ sub: SUB, captureId, state: 'duplicate' })
+		expect(await faceApi.getEnrollmentStatus(accepted, signal())).toEqual({ sub: SUB, captureId, state: 'duplicate' })
 	})
 })
 
@@ -193,7 +189,7 @@ test('surfaces a retryable submit error without replaying its consumed ownership
 	] as const) {
 		let calls = 0
 		await withFetch(() => { calls++; return Response.json(body, { status }) }, async () => {
-			await expect(submitEnrollment(capture(), authorization, options())).rejects.toMatchObject(expected)
+			await expect(faceApi.sendFaceEnrollmentPayload(capture(), authorization, signal())).rejects.toMatchObject(expected)
 		})
 		expect(calls).toBe(1)
 	}
@@ -207,7 +203,7 @@ test('an ambiguous submission is sent once and leaves its capture receipt availa
 		expect(submitted).toEqual(receipt())
 		throw new TypeError('connection lost')
 	}, async () => {
-		await expect(submitEnrollment(capture(), authorization, options(), value => { submitted = value }))
+		await expect(faceApi.sendFaceEnrollmentPayload(capture(), authorization, signal(), value => { submitted = value }))
 			.rejects.toMatchObject({ code: 'request_failed', retryable: true })
 	})
 	expect(calls).toBe(1)
@@ -223,7 +219,7 @@ test('polls the configured endpoint using only the expected subject without auth
 		expect([...new Headers(init.headers)]).toEqual([])
 		return Response.json(statusWire())
 	}, async () => {
-		expect(await getEnrollmentStatus(receipt(), options())).toEqual({ sub: SUB, captureId: CAPTURE_ID, state: 'pending', status: 'ENROLLMENT_IN_PROGRESS' })
+		expect(await faceApi.getEnrollmentStatus(receipt(), signal())).toEqual({ sub: SUB, captureId: CAPTURE_ID, state: 'pending', status: 'ENROLLMENT_IN_PROGRESS' })
 	})
 })
 
@@ -234,7 +230,7 @@ test('returns the public identity DTO independently of a submitted capture', asy
 			enrollment_status: { status: 'ENROLLMENT_IN_PROGRESS', capture_id: 'new-capture', credential: 'previous-credential' } },
 		{ status: 'UNVERIFIED', deletion_status: { identity_status: 'active', deletion_request_id: 'deletion-id' } },
 	] as const) await withFetch(() => Response.json(body), async () => {
-		expect(await getIdentityStatus(SUB, options())).toEqual(body)
+		expect(await faceApi.getIdentityStatus(SUB, signal())).toEqual(body)
 	})
 })
 
@@ -253,7 +249,7 @@ test('uses the same four public enrollment outcomes as Oxide', async () => {
 		[{ status: 'UNVERIFIED', deletion_status: { identity_status: 'active' } }, { state: 'failed', reason: 'identity_unavailable' }],
 	] as const
 	for (const [wire, expected] of cases) await withFetch(() => Response.json(wire), async () => {
-		expect(await getEnrollmentStatus(receipt(), options())).toEqual({ ...receipt(), ...expected })
+		expect(await faceApi.getEnrollmentStatus(receipt(), signal())).toEqual({ ...receipt(), ...expected })
 	})
 })
 
@@ -267,7 +263,7 @@ test('rejects raw database states, mismatched captures and invalid successful cr
 		...[undefined, null, 42, '', 'not base64', 'AB=='].map(credential => statusWire('ENROLLMENT_UNIQUE_SUCCESSFUL', { credential })),
 		{ status: 'VERIFIED', last_successful_capture_id: 42 },
 	]) await withFetch(() => Response.json(wire), async () => {
-		await expect(getEnrollmentStatus(receipt(), options())).rejects.toMatchObject({ code: 'invalid_response' })
+		await expect(faceApi.getEnrollmentStatus(receipt(), signal())).rejects.toMatchObject({ code: 'invalid_response' })
 	})
 })
 
@@ -282,9 +278,9 @@ test('ignores additive acceptance and status metadata without following response
 			polling_token: 'opaque-service-token-v2', polling_token_expires_at: 'not-required',
 		}, { status: calls === 1 ? 202 : 200 })
 	}, async () => {
-		const accepted = await submitEnrollment(capture(), authorization, options())
+		const accepted = await faceApi.sendFaceEnrollmentPayload(capture(), authorization, signal())
 		expect(accepted).toEqual(receipt())
-		expect(await getEnrollmentStatus(accepted, options())).toEqual({ sub: SUB, captureId: CAPTURE_ID, state: 'duplicate' })
+		expect(await faceApi.getEnrollmentStatus(accepted, signal())).toEqual({ sub: SUB, captureId: CAPTURE_ID, state: 'duplicate' })
 	})
 })
 
@@ -294,7 +290,7 @@ test('ignores unrelated backend metadata on the public status body', async () =>
 		error: 'private internal backend diagnostic',
 		unique: true,
 	}), async () => {
-		expect(await getEnrollmentStatus(receipt(), options())).toEqual({ ...receipt(), state: 'failed' })
+		expect(await faceApi.getEnrollmentStatus(receipt(), signal())).toEqual({ ...receipt(), state: 'failed' })
 	})
 })
 
@@ -306,7 +302,7 @@ test('preserves edge HTTP status and retryability for HTML and malformed JSON fa
 				status, headers: { 'Content-Type': json ? 'application/json' : 'text/html' },
 			})
 			await withFetch(() => response, async () => {
-				await expect(getEnrollmentStatus(receipt(), options())).rejects.toMatchObject({
+				await expect(faceApi.getEnrollmentStatus(receipt(), signal())).rejects.toMatchObject({
 					code: 'invalid_response', status, retryable: status !== 403,
 					message: `Signup service returned an invalid enrollment response (HTTP ${status}).`,
 				})
@@ -318,10 +314,10 @@ test('preserves edge HTTP status and retryability for HTML and malformed JSON fa
 test('rejects invalid polling identities before networking', async () => {
 	let calls = 0
 	await withFetch(() => { calls++; return Response.json(statusWire()) }, async () => {
-		await expect(getIdentityStatus('0x0', options())).rejects.toMatchObject({ code: 'invalid_response' })
+		await expect(faceApi.getIdentityStatus('0x0', signal())).rejects.toMatchObject({ code: 'invalid_response' })
 		for (const invalid of [{ ...receipt(), sub: '0x0' }, { ...receipt(), captureId: 'invalid' }]) {
-			await expect(getEnrollmentStatus(invalid, options())).rejects.toMatchObject({ code: 'invalid_response' })
-			await expect(pollEnrollment(invalid, options())).rejects.toMatchObject({ code: 'invalid_response' })
+			await expect(faceApi.getEnrollmentStatus(invalid, signal())).rejects.toMatchObject({ code: 'invalid_response' })
+			await expect(faceApi.pollEnrollment(invalid, signal())).rejects.toMatchObject({ code: 'invalid_response' })
 		}
 	})
 	expect(calls).toBe(0)
@@ -331,7 +327,7 @@ test('polling makes no retries after a failed GET', async () => {
 	for (const [status, error, retryable] of [[401, 'unauthorized', false], [503, 'capture_store_unavailable', true]] as const) {
 		let calls = 0
 		await withFetch(() => { calls++; return Response.json({ error, retryable }, { status }) }, async () => {
-			await expect(pollEnrollment(receipt(), options())).rejects.toMatchObject({ code: error, retryable, status })
+			await expect(faceApi.pollEnrollment(receipt(), signal())).rejects.toMatchObject({ code: error, retryable, status })
 		})
 		expect(calls).toBe(1)
 	}
@@ -347,7 +343,7 @@ test('polling waits between pending responses and stops at completion', async ()
 	}) as typeof setTimeout)
 	try {
 		await withFetch(() => Response.json(statusWire(++calls === 1 ? 'ENROLLMENT_IN_PROGRESS' : 'ENROLLMENT_NOT_UNIQUE')), async () => {
-			expect(await pollEnrollment(receipt(), options())).toMatchObject({ state: 'duplicate' })
+			expect(await faceApi.pollEnrollment(receipt(), signal())).toMatchObject({ state: 'duplicate' })
 		})
 		expect(calls).toBe(2)
 		expect(delays).toContain(1000)
@@ -363,7 +359,7 @@ test('the polling deadline is bounded by two minutes and reports a resumable pen
 			deadline.abort(new DOMException('Timed out', 'TimeoutError'))
 			return Response.json(statusWire())
 		}, async () => {
-			await expect(pollEnrollment(receipt(), options())).rejects.toMatchObject({
+			await expect(faceApi.pollEnrollment(receipt(), signal())).rejects.toMatchObject({
 				code: 'polling_timeout', retryable: true, message: 'Enrollment is still pending. Resume polling with this receipt.',
 			})
 		})
@@ -380,8 +376,8 @@ test('cancellation interrupts a pending cadence and a pre-aborted call never fet
 		setTimeout(() => controller.abort(reason), 0)
 		return Response.json(statusWire())
 	}, async () => {
-		await expect(pollEnrollment(receipt(), options(controller.signal))).rejects.toBe(reason)
-		await expect(getEnrollmentStatus(receipt(), options(controller.signal))).rejects.toBe(reason)
+		await expect(faceApi.pollEnrollment(receipt(), controller.signal)).rejects.toBe(reason)
+		await expect(faceApi.getEnrollmentStatus(receipt(), controller.signal)).rejects.toBe(reason)
 	})
 	expect(calls).toBe(1)
 })
@@ -395,7 +391,7 @@ test('each request has a ten-second deadline including stalled response bodies',
 			start() { setTimeout(() => deadline.abort(new DOMException('Timed out', 'TimeoutError')), 0) },
 			cancel() { cancelled = true },
 		}), { headers: { 'Content-Type': 'application/json' } }), async () => {
-			await expect(getEnrollmentStatus(receipt(), options())).rejects.toMatchObject({ code: 'request_timeout', retryable: true })
+			await expect(faceApi.getEnrollmentStatus(receipt(), signal())).rejects.toMatchObject({ code: 'request_timeout', retryable: true })
 		})
 		expect(timeout).toHaveBeenCalledWith(10_000)
 		expect(cancelled).toBe(true)
@@ -408,7 +404,7 @@ test('rejects oversized streamed responses and abandons their bodies', async () 
 		start(controller) { controller.enqueue(new Uint8Array(1024 * 1024 + 1)) },
 		cancel() { cancelled = true },
 	}), { headers: { 'Content-Type': 'application/json' } }), async () => {
-		await expect(getEnrollmentStatus(receipt(), options())).rejects.toMatchObject({ code: 'invalid_response' })
+		await expect(faceApi.getEnrollmentStatus(receipt(), signal())).rejects.toMatchObject({ code: 'invalid_response' })
 	})
 	expect(cancelled).toBe(true)
 })
@@ -427,7 +423,7 @@ test('rejects malformed responses without exposing arbitrary server text in erro
 		Response.json(statusWire('ENROLLMENT_UNIQUE_SUCCESSFUL', { credential: sensitive })),
 	]) await withFetch(() => response, async () => {
 		try {
-			await getEnrollmentStatus(receipt(), options())
+			await faceApi.getEnrollmentStatus(receipt(), signal())
 			throw new Error('Expected response rejection')
 		} catch (error) {
 			expect(error).toBeInstanceOf(SignupServiceError)
