@@ -1,0 +1,17 @@
+diff --git a/_esm/utils/signature/recoverPublicKey.js b/_esm/utils/signature/recoverPublicKey.js
+index e81f03a9035be3557072831a45ab66480e555ff0..23c3e35312b4b1c55806f938305acab740a4771d 100644
+--- a/_esm/utils/signature/recoverPublicKey.js
++++ b/_esm/utils/signature/recoverPublicKey.js
+@@ -1,10 +1,11 @@
++// Keep signature recovery in the browser entry bundle for Promon Shield compatibility.
++import { secp256k1 } from '@noble/curves/secp256k1';
+ import { isHex } from '../data/isHex.js';
+ import { size } from '../data/size.js';
+ import { hexToBigInt, hexToNumber, } from '../encoding/fromHex.js';
+ import { toHex } from '../encoding/toHex.js';
+ export async function recoverPublicKey({ hash, signature, }) {
+     const hashHex = isHex(hash) ? hash : toHex(hash);
+-    const { secp256k1 } = await import('@noble/curves/secp256k1');
+     const signature_ = (() => {
+         // typeof signature: `Signature`
+         if (typeof signature === 'object' && 'r' in signature && 's' in signature) {
