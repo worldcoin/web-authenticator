@@ -1,0 +1,276 @@
+import { z } from "zod";
+import { abortable, pause } from "../async";
+import { logPoseGuardEvent, logPoseGuardStep } from "../flow-logging";
+import { isFaceTooSmall } from "../rgbnet";
+import { grabFrame, type CaptureState } from "../selfie-capture";
+import type { EngineTarget } from "./engine-checks";
+import type { ImageSize, PoseGate, PoseGuardImages, PoseGuardPrompt, PoseObservation, PoseTarget } from "./types";
+import { openPngEncoder, openPoseDetector } from "./worker";
+
+const CHALLENGE_TIMEOUT_MS = 45_000;
+const SAMPLE_GAP_MS = 1_000;
+// How long consecutive frames must pass the gate before a step completes.
+const CENTRAL_HOLD_MS = 1_200;
+const TARGET_HOLD_MS = 300;
+// The TEE issues the prompt; WalletKit types it but does not check it at runtime.
+const PoseGuardPromptSchema = z.object({
+  targets: z.array(z.object({
+    targetPitch: z.number().min(-20).max(20),
+    targetYaw: z.number().min(-35).max(35),
+  }).refine(target => target.targetPitch !== 0 || target.targetYaw !== 0)).length(3),
+  captureTimeoutMs: z.number().min(1),
+});
+const DIRECTIONS = ["right", "up and right", "up", "up and left", "left", "down and left", "down", "down and right"];
+
+export interface PoseFrame {
+  timestamp: number;
+  pose: PoseObservation | null;
+  stale?: boolean;
+  dimensions: { stream?: ImageSize; png: ImageSize };
+  /** Copies the frame's pixels before it returns, so `release` may follow straight away, and encodes them in a worker. */
+  png(signal: AbortSignal): Promise<Uint8Array>;
+  release(): void;
+}
+
+/** Watches a capture as it runs; the diagnostics panel is the only implementation. */
+export interface PoseGuardCaptureObserver {
+  started(targets: readonly EngineTarget[]): void;
+  gated(step: number, gate: PoseGate): void;
+  captured(frame: CapturedPoseFrame): void;
+}
+
+export type CapturedPoseFrame = {
+  step: number;
+  /** As issued by the TEE, in FaceEngine signs; null for the central frame. */
+  target: EngineTarget | null;
+  pose: PoseObservation;
+  /** The bytes sent to the TEE; they are zeroed when the enrollment ends, so copy them before returning. */
+  png: Uint8Array;
+  size: ImageSize;
+  heldMs: number;
+  /** From the target appearing to the hold completing. */
+  durationMs: number;
+  /** From the hold completing to the PNG being ready; the next target is already showing. */
+  encodeMs: number;
+};
+
+export async function preparePoseGuardCamera(video: HTMLVideoElement, signal: AbortSignal, update: (state: CaptureState) => void) {
+  const controller = new AbortController();
+  const active = AbortSignal.any([signal, controller.signal]);
+  let stream: MediaStream | undefined;
+  const release = () => {
+    active.removeEventListener("abort", release);
+    if (stream) {
+      stream.getTracks().forEach(track => track.stop());
+      if (video.srcObject === stream) video.srcObject = null;
+    }
+  };
+  const close = () => controller.abort();
+  active.addEventListener("abort", release, { once: true });
+  try {
+    active.throwIfAborted();
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error("Open this page in a browser with camera access over HTTPS or localhost.");
+    const [detector, encoder] = await Promise.all([
+      logPoseGuardStep("detector_initialize", () => openPoseDetector(active)),
+      logPoseGuardStep("encoder_initialize", () => openPngEncoder(active)),
+      logPoseGuardStep("camera_open", () => abortable(navigator.mediaDevices.getUserMedia({
+        audio: false, video: { facingMode: "user", width: { ideal: 1920 }, height: { ideal: 1080 } },
+      }).then(async media => {
+        if (active.aborted) {
+          media.getTracks().forEach(track => track.stop());
+          active.throwIfAborted();
+        }
+        stream = media;
+        video.srcObject = media;
+        for (const track of media.getVideoTracks()) {
+          track.addEventListener("ended", () => controller.abort(new Error("Your camera disconnected. Try again.")), { once: true });
+        }
+        await abortable(video.play(), active);
+        update({
+          phase: "framing", title: "Getting ready", hint: "", progress: 0, cameraReady: true,
+        });
+      }), active)),
+    ]);
+    let lastVideoTime = -1;
+    return {
+      close,
+      signal: active,
+      async readFrame(signal: AbortSignal): Promise<PoseFrame> {
+        while (video.readyState < 2 || video.currentTime === lastVideoTime) await pause(75, signal);
+        signal.throwIfAborted();
+        lastVideoTime = video.currentTime;
+        const timestamp = performance.now();
+        const streamSize = import.meta.env.DEV ? [video.videoWidth, video.videoHeight] as const : undefined;
+        const frame = grabFrame(video);
+        const clear = () => { frame.width = frame.height = 0; };
+        try {
+          const bitmap = await snapshot(frame, signal);
+          const observed = await abortable(detector.analyze(bitmap, timestamp), signal);
+          const stale = performance.now() - timestamp > SAMPLE_GAP_MS;
+          return {
+            timestamp,
+            pose: stale ? null : observed,
+            stale,
+            dimensions: {
+              stream: streamSize,
+              png: [frame.width, frame.height],
+            },
+            png: async signal => encoder.encode(await snapshot(frame, signal), signal),
+            release: clear,
+          };
+        } catch (error) {
+          clear();
+          throw error;
+        }
+      },
+    };
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+
+export async function collectPoseGuardImages(
+  issuedPrompt: PoseGuardPrompt,
+  signal: AbortSignal,
+  readFrame: (signal: AbortSignal) => Promise<PoseFrame>,
+  update: (state: CaptureState) => void,
+  observer?: PoseGuardCaptureObserver,
+): Promise<PoseGuardImages> {
+  const parsed = PoseGuardPromptSchema.safeParse(issuedPrompt);
+  if (!parsed.success) throw new Error("WalletKit supplied an invalid PoseGuard prompt.");
+  const prompt = parsed.data;
+  // A failed encode aborts the capture at once, instead of when the PNGs are collected after the last step.
+  const encoding = new AbortController();
+  const active = AbortSignal.any([
+    signal, encoding.signal, AbortSignal.timeout(Math.min(CHALLENGE_TIMEOUT_MS, Math.floor(prompt.captureTimeoutMs))),
+  ]);
+  const encodes: Promise<Uint8Array>[] = [];
+  const steps = [null, ...prompt.targets];
+  observer?.started(prompt.targets.map(({ targetPitch, targetYaw }) => ({ pitch: targetPitch, yaw: targetYaw })));
+  try {
+    for (const issuedTarget of steps) {
+      active.throwIfAborted();
+      // Positive pitch points up in FaceEngine and down in the browser estimate.
+      const target = issuedTarget && { pitch: -issuedTarget.targetPitch, yaw: issuedTarget.targetYaw };
+      const title = target ? turnInstruction(target) : "Look straight";
+      const requiredMs = target ? TARGET_HOLD_MS : CENTRAL_HOLD_MS;
+      const completed = encodes.length;
+      const phase = { title, target, cameraReady: true, poseStep: { index: completed + 1, total: steps.length } };
+      const shownAt = performance.now();
+      update({ ...phase, phase: "framing", hint: "", progress: completed / steps.length });
+      logPoseGuardEvent("poseguard_target", {
+        status: "shown", step: phase.poseStep.index, title,
+        targetPitch: issuedTarget?.targetPitch ?? 0, targetYaw: issuedTarget?.targetYaw ?? 0,
+        previewPitch: target?.pitch ?? 0,
+      });
+      let alignedSince: number | undefined;
+      let lastTimestamp = -Infinity;
+      const loggedGates = import.meta.env.DEV ? new Set<PoseGate>() : undefined;
+      // Paint each new target before looking for a matching frame.
+      await pause(75, active);
+      while (encodes.length === completed) {
+        const frame = await readFrame(active);
+        try {
+          active.throwIfAborted();
+          if (frame.timestamp <= lastTimestamp || frame.timestamp - lastTimestamp > SAMPLE_GAP_MS) alignedSince = undefined;
+          lastTimestamp = frame.timestamp;
+          const gate = frame.stale ? "stale" : poseGate(frame.pose, target, frame.dimensions.png);
+          observer?.gated(phase.poseStep.index, gate);
+          const aligned = gate === "aligned";
+          alignedSince = aligned ? (alignedSince ?? frame.timestamp) : undefined;
+          const heldMs = alignedSince === undefined ? 0 : frame.timestamp - alignedSince;
+          if (loggedGates && !loggedGates.has(gate)) {
+            loggedGates.add(gate);
+            const { stream, png } = frame.dimensions;
+            logPoseGuardEvent("poseguard_gate", {
+              step: phase.poseStep.index, gate, requiredMs, png: png.join("×"),
+              ...(stream ? { stream: stream.join("×") } : {}),
+              ...(frame.pose ? { pitch: Math.round(frame.pose.pitch), yaw: Math.round(frame.pose.yaw) } : {}),
+            });
+          }
+          if (aligned) {
+            const progress = Math.min(1, heldMs / requiredMs);
+            if (progress < 1) {
+              // A reached target keeps its instruction; the centre frame asks the user to hold.
+              update({ ...phase, title: target ? title : "Hold steady", phase: "holding", hint: "", progress: (completed + progress) / steps.length });
+            } else {
+              const heldAt = performance.now();
+              const durationMs = Math.round(heldAt - shownAt);
+              const { pose, dimensions } = frame;
+              const step = phase.poseStep.index;
+              // The step completes on the frame that held; its PNG encodes while the next target shows.
+              const png = frame.png(active).then(bytes => {
+                if (!observer || !pose) return bytes;
+                try {
+                  observer.captured({
+                    step, target: issuedTarget && { pitch: issuedTarget.targetPitch, yaw: issuedTarget.targetYaw },
+                    pose, png: bytes, size: dimensions.png, heldMs: Math.round(heldMs), durationMs,
+                    encodeMs: Math.round(performance.now() - heldAt),
+                  });
+                } catch (error) {
+                  bytes.fill(0);
+                  throw error;
+                }
+                return bytes;
+              });
+              png.catch(error => encoding.abort(error));
+              encodes.push(png);
+              // Unchanged copy: nothing on screen marks the moment a frame is taken.
+              update({ ...phase, title: target ? title : "Hold steady", phase: "captured", hint: "", progress: encodes.length / steps.length });
+              logPoseGuardEvent("poseguard_target", {
+                status: "captured", step: phase.poseStep.index,
+                durationMs,
+                heldMs: Math.round(heldMs),
+                ...(import.meta.env.DEV ? { png: frame.dimensions.png.join("×") } : {}),
+              });
+            }
+          } else {
+            update({ ...phase, title: gate === "too_small" ? "Move closer" : title, phase: "framing", hint: "", progress: completed / steps.length });
+          }
+        } finally {
+          frame.release();
+        }
+      }
+    }
+    // In step order, whatever order the encodes finish in.
+    const [centralPng, first, second, third] = await Promise.all(encodes);
+    return { centralPng, captures: [first, second, third] };
+  } catch (error) {
+    // Aborting first makes the pending encodes reject promptly instead of finishing.
+    encoding.abort(error);
+    for (const result of await Promise.allSettled(encodes)) if (result.status === "fulfilled") result.value.fill(0);
+    throw error;
+  }
+}
+
+/** "Turn left" for a pure yaw target; "Look up", "Look down and right" and so on otherwise. */
+export function turnInstruction(target: PoseTarget): string {
+  const { label } = poseDirection(target);
+  return label === "left" || label === "right" ? `Turn ${label}` : `Look ${label}`;
+}
+
+export function poseDirection(target: PoseTarget): { degrees: number; label: string } {
+  // Mirror yaw for the preview. Positive pitch points down in the browser.
+  const degrees = (Math.atan2(-target.pitch, -target.yaw) * 180 / Math.PI + 360) % 360;
+  return { degrees, label: DIRECTIONS[Math.round(degrees / 45) % 8] };
+}
+
+function poseGate(pose: PoseObservation | null, target: PoseTarget | null, [width, height]: ImageSize): PoseGate {
+  if (!pose) return "no_estimate";
+  const { left, right, top, bottom, pitch, yaw } = pose;
+  if (left < 0.02 || right > 0.98 || top < 0.02 || bottom > 0.98) return "framing";
+  if (isFaceTooSmall(right - left, bottom - top, width, height)) return "too_small";
+  const yawMatches = Math.abs(yaw - (target?.yaw ?? 0)) <= (target ? 8 : 6);
+  const pitchMatches = Math.abs(pitch - (target?.pitch ?? 0)) <= (target ? 8 : 10);
+  if (!pitchMatches) return yawMatches ? "pitch" : "pitch_and_yaw";
+  return yawMatches ? "aligned" : "yaw";
+}
+
+/** `createImageBitmap` copies a canvas's pixels before it returns, so the canvas may be cleared straight after. */
+function snapshot(canvas: HTMLCanvasElement, signal: AbortSignal): Promise<ImageBitmap> {
+  return abortable(createImageBitmap(canvas).then(bitmap => {
+    if (signal.aborted) { bitmap.close(); signal.throwIfAborted(); }
+    return bitmap;
+  }), signal);
+}

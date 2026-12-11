@@ -1,6 +1,8 @@
 import type { CredentialMetadata } from './walletkit'
 import { acceptsRequestEnvironment, type ProtocolEnvironment } from '../../config/environment'
 import { currentProtocolEnvironment } from './environment'
+import { logRpLookupFailure } from './flow-logging'
+import { readRegisteredRp } from './rp-registry'
 import { hexToBytes, keccak256, stringToHex, verifyMessage, type Hex } from 'viem'
 import { z } from 'zod'
 
@@ -45,10 +47,6 @@ const PayloadOptionsSchema = z.object({
 	return_to_url: z.string().optional(),
 })
 const RequirementsSchema = z.custom<unknown[]>(value => Array.isArray(value) && value.length >= 1 && value.length <= 32)
-const RpRegistrySchema = z.object({
-	signer: fixedHex(20),
-	oprfKeyId: ProofMetadataSchema.shape.oprf_key_id,
-})
 
 export type Requirement = z.infer<typeof RequirementSchema>
 export type Constraint = string | { any: Constraint[] } | { all: Constraint[] }
@@ -130,19 +128,15 @@ export function parsePayload(json: string, environment = currentProtocolEnvironm
 }
 export async function validateSignature(request: ProofRequest, signal: AbortSignal, environment: ProtocolEnvironment = currentProtocolEnvironment()) {
 	checkExpiry(request)
-	const endpoint = environment === "production" ? "/api/rp" : "/api/staging-rp"
-	const response = await fetch(`${endpoint}?id=${encodeURIComponent(request.rp_id)}`, {
-		signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
-		cache: 'no-store',
-	})
-	if (!response.ok)
+	const rp = await readRegisteredRp(request.rp_id, environment, AbortSignal.any([signal, AbortSignal.timeout(20000)])).catch(cause => {
+		signal.throwIfAborted()
+		logRpLookupFailure(cause, environment)
 		throw new Error(
-			`Could not validate this RP against the ${environment} registry. It may be unregistered, inactive, or temporarily unavailable.`
+			`Could not validate this RP against the ${environment} registry. It may be unregistered, inactive, or temporarily unavailable.`,
+			{ cause }
 		)
-	const parsed = RpRegistrySchema.safeParse(await response.json())
-	if (!parsed.success) throw new Error('Invalid RP registry response.')
-	const rp = parsed.data
-	if (BigInt(rp.oprfKeyId) !== BigInt(request.oprf_key_id))
+	})
+	if (rp.oprfKeyId !== BigInt(request.oprf_key_id))
 		throw new Error('Request OPRF key does not match the registered RP.')
 	const message = new Uint8Array(81)
 	message[0] = 1
@@ -158,7 +152,7 @@ export function credentialRequirementsLabel(request: ProofRequest): string {
 		request.proof_requests.map(item => [
 			item.identifier,
 			item.issuer_schema_id === 11
-				? 'Selfie Check'
+				? 'Proof of Presence'
 				: item.issuer_schema_id === 1
 					? 'Orb'
 					: `Schema ${item.issuer_schema_id}`,
@@ -195,22 +189,22 @@ export function credentialAvailability(request: ProofRequest, records: Credentia
 			? evaluate(request.constraints, available)
 			: items.every(item => available.get(item.identifier) === true)
 	const satisfied = satisfies(matches)
-	const withSelfie = new Map(items.map(item => [item.identifier, item.available || item.issuer_schema_id === 11]))
+	const withPresence = new Map(items.map(item => [item.identifier, item.available || item.issuer_schema_id === 11]))
 	// Possibility is not a choice: an OR branch must not silently select selfie enrollment.
 	const withoutSchema = (schema: number) =>
 		satisfies(new Map(items.map(item => [item.identifier, item.issuer_schema_id !== schema])))
-	const requiresSelfie = !withoutSchema(11)
+	const requiresPresence = !withoutSchema(11)
 	const requiresOrb = !withoutSchema(1)
 	// An existing credential outside the RP's date bounds cannot be fixed by our demo issuer.
-	const canEnrollSelfie =
+	const canEnrollPresence =
 		!satisfied &&
 		!records.some(record => record.issuerSchemaId === BigInt(11) && !record.isExpired) &&
-		satisfies(withSelfie)
+		satisfies(withPresence)
 	return {
 		items,
 		satisfied,
 		requiresOrb,
-		canEnrollSelfie,
-		needsSelfieEnrollment: canEnrollSelfie && requiresSelfie,
+		canEnrollPresence,
+		needsPresenceEnrollment: canEnrollPresence && requiresPresence,
 	}
 }

@@ -1,10 +1,11 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { keccak256, stringToHex } from "viem";
-import { signedRequest, encryptedRequest } from "../../tests/integration/fixtures/request";
+import { ENVIRONMENTS, WORLD_CHAIN_RPC_URL } from "../../config/environment";
+import { signedRequest, encryptedRequest, rpRegistryReply } from "../../tests/integration/fixtures/request";
 import { loadIncomingRequest, publicRequestUnsupportedReason } from "../lib/incoming-request";
 import { parseConnector, returnUrl } from "../lib/connector";
 import { parsePayload, validateSignature } from "../lib/proof-request";
-import { createProof } from "../lib/prove";
+import { proveAndDeliver } from "../lib/prove";
 import type { WalletKit } from "../lib/walletkit";
 import { proofResponse } from "./fixtures/proof-response";
 
@@ -19,7 +20,7 @@ async function fixture(returnToUrl?: string) {
   const requests: string[] = [];
   const mock = spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input); requests.push(url);
-    if (url.startsWith("/api/staging-rp")) return Response.json(registry);
+    if (url === WORLD_CHAIN_RPC_URL) return Response.json(rpRegistryReply(String(init?.body), registry).body);
     if (url.includes("/request/")) return Response.json(encrypted.body);
     if (url.includes("/response/")) {
       const wrapper = JSON.parse(String(init?.body));
@@ -42,16 +43,35 @@ test("fetches, decrypts and validates a real-format RP request; encrypts the mat
   await incoming!.cancel(signal());
   expect(f.sent[1]).toEqual({ error_code: "verification_rejected" });
   await expect(incoming!.deliver(JSON.stringify({ ...response, id: "wrong" }), signal())).rejects.toThrow("mismatched");
+  await expect(incoming!.deliver(JSON.stringify({ ...response, responses: [null] }), signal())).rejects.toThrow("invalid proof response");
+  expect(f.sent).toHaveLength(2);
 });
+
+test("cancels an oversized bridge response before parsing it", async () => {
+  const { encrypted } = await fixture();
+  let cancelled = false;
+  const body = new ReadableStream<Uint8Array>({
+    start(controller) {
+      controller.enqueue(new Uint8Array(262_144));
+      controller.enqueue(Uint8Array.of(1));
+    },
+    cancel() { cancelled = true; },
+  });
+  spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(body));
+  await expect(loadIncomingRequest("http://localhost" + encrypted.query, signal(), () => {}))
+    .rejects.toThrow("bridge response is too large");
+  expect(cancelled).toBe(true);
+});
+
 test("the public flow accepts Selfie requests but rejects other schemas, mixed alternatives and unsupported requirements", async () => {
   const f = await fixture();
   const incoming = (await loadIncomingRequest("http://localhost" + f.encrypted.query, signal(), () => {}))!;
   expect(publicRequestUnsupportedReason(incoming)).toBeUndefined();
   incoming.proof.proof_requests.push({ identifier: "orb", issuer_schema_id: 1 });
   incoming.proof.constraints = { any: [incoming.proof.proof_requests[0]!.identifier, "orb"] };
-  expect(publicRequestUnsupportedReason(incoming)).toContain("Selfie Check requests only");
+  expect(publicRequestUnsupportedReason(incoming)).toContain("Proof of Presence requests only");
   incoming.proof.proof_requests = [{ identifier: "orb", issuer_schema_id: 1 }];
-  expect(publicRequestUnsupportedReason(incoming)).toContain("Selfie Check requests only");
+  expect(publicRequestUnsupportedReason(incoming)).toContain("Proof of Presence requests only");
   incoming.proof.proof_requests = [{ identifier: "selfie", issuer_schema_id: 11 }];
   incoming.unsupportedReason = "User presence is not implemented.";
   expect(publicRequestUnsupportedReason(incoming)).toBe(incoming.unsupportedReason);
@@ -85,16 +105,19 @@ test("proof generation revalidates the request and passes its constraints unchan
   let serialized = "";
   const wallet = {
     listCredentials: async () => [{ issuerSchemaId: 11n, isExpired: false, expiresAt: BigInt(Math.floor(Date.now()/1000)+3600), genesisIssuedAt: 0n }],
-    generateProof: async (json: string) => { serialized = json; return JSON.stringify({ ...proofResponse(), id: incoming.proof.id }); },
+    generateProof: async (json: string) => { serialized = json; return JSON.stringify(proofResponse()); },
     terminate: () => {},
   } as unknown as WalletKit;
-  await createProof(incoming, wallet, signal(), () => {});
+  await proveAndDeliver(incoming, wallet, signal());
   expect(JSON.parse(serialized)).toEqual(incoming.proof);
-  expect(f.requests.filter(url => url.startsWith("/api/staging-rp"))).toHaveLength(2);
+  expect(f.requests.filter(url => url === WORLD_CHAIN_RPC_URL)).toHaveLength(2);
+  // The app receives the proof through the bridge, encrypted with the request's key.
+  expect(f.sent).toEqual([{ proof_response: proofResponse() }]);
   incoming.unsupportedReason = "User presence required";
   serialized = "";
-  await expect(createProof(incoming, wallet, signal(), () => {})).rejects.toThrow("Proof generation failed");
+  await expect(proveAndDeliver(incoming, wallet, signal())).rejects.toThrow("User presence required");
   expect(serialized).toBe("");
+  expect(f.sent).toHaveLength(1);
 });
 test("connector rejects unofficial bridges, duplicates, malformed keys and unsafe callbacks", async () => {
   const { payload } = await signedRequest(); const f = await encryptedRequest(payload);
@@ -203,18 +226,100 @@ test("payload schema failures keep the existing error precedence and field messa
   }
 });
 
-test("malformed RP registry fields retain the safe registry error", async () => {
-  const { payload } = await signedRequest();
-  const mock = spyOn(globalThis, "fetch");
-  restore = () => mock.mockRestore();
-  for (const registry of [null, [], { signer: "private-text", oprfKeyId: "0x1" }, { signer: `0x${"1".repeat(40)}`, oprfKeyId: 1 }]) {
-    mock.mockResolvedValue(Response.json(registry));
-    await expect(validateSignature(payload.proof_request, signal())).rejects.toThrow("Invalid RP registry response.");
+/** Scripted World Chain RPC answers for one signed request. */
+async function registryFixture() {
+  const f = await fixture();
+  const answer = spyOn(globalThis, "fetch");
+  const registries: string[] = [];
+  const found = (async (_input, init) => {
+    const { registry, body } = rpRegistryReply(String(init?.body), f.registry);
+    registries.push(registry);
+    return Response.json(body);
+  }) as typeof fetch;
+  const failing = (response: () => Response) => (async _input => response()) as typeof fetch;
+  const validate = (cancel = signal()) => validateSignature(f.payload.proof_request, cancel, "staging");
+  return { f, answer, registries, found, failing, validate };
+}
+
+test("an RP is read from the environment's registry, retrying only transient failures", async () => {
+  const { f, answer, registries, found, failing, validate } = await registryFixture();
+  const unavailable = failing(() => new Response("unavailable", { status: 503 }));
+
+  answer.mockImplementationOnce(unavailable)
+    .mockImplementationOnce((async (_input): Promise<Response> => { throw new TypeError("network down"); }) as typeof fetch)
+    .mockImplementation(found);
+  await validate();
+  expect(answer).toHaveBeenCalledTimes(3);
+  expect(registries).toEqual([ENVIRONMENTS.staging.rpRegistry]);
+
+  // JSON-RPC "limit exceeded" is transient; a rejected request and an inactive RP are not.
+  answer.mockClear();
+  answer.mockImplementationOnce(failing(() => Response.json({ jsonrpc: "2.0", id: 1, error: { code: -32005, message: "limit exceeded" } })))
+    .mockImplementation(found);
+  await validate();
+  expect(answer).toHaveBeenCalledTimes(2);
+  for (const permanent of [
+    failing(() => new Response("bad request", { status: 400 })),
+    failing(() => Response.json({ jsonrpc: "2.0", id: 1, error: { code: 3, message: "execution reverted" } })),
+    failing(() => Response.json({ jsonrpc: "2.0", id: 1, result: "not hex" })),
+  ]) {
+    answer.mockClear();
+    answer.mockImplementation(permanent);
+    await expect(validate()).rejects.toThrow("Could not validate this RP");
+    expect(answer).toHaveBeenCalledTimes(1);
   }
+  answer.mockClear();
+  f.registry.active = false;
+  answer.mockImplementation(found);
+  await expect(validate()).rejects.toThrow("Could not validate this RP");
+  expect(answer).toHaveBeenCalledTimes(1);
+
+  answer.mockClear();
+  answer.mockImplementation(unavailable);
+  await expect(validate()).rejects.toThrow("Could not validate this RP");
+  expect(answer).toHaveBeenCalledTimes(3);
 });
 
+test("a rate-limited registry read waits before it retries", async () => {
+  const { answer, found, failing, validate } = await registryFixture();
 
-test("production accepts only production payloads and verifies the production RP endpoint", async () => {
+  // The browser cannot read Retry-After from the public RPC, so the wait is fixed.
+  answer.mockImplementationOnce(failing(() => new Response("slow down", { status: 429 }))).mockImplementation(found);
+  const limited = performance.now();
+  await validate();
+  expect(performance.now() - limited).toBeGreaterThanOrEqual(1_000);
+  expect(answer).toHaveBeenCalledTimes(2);
+
+  // Where the header is readable, the retry comes no sooner than the server allows.
+  answer.mockClear();
+  const retryAt = new Date(Math.ceil(Date.now() / 1_000) * 1_000 + 1_000);
+  answer.mockImplementationOnce(failing(() => new Response("slow down", { status: 503, headers: { "Retry-After": retryAt.toUTCString() } })))
+    .mockImplementation(found);
+  await validate();
+  expect(Date.now()).toBeGreaterThanOrEqual(retryAt.getTime());
+  expect(answer).toHaveBeenCalledTimes(2);
+}, 15_000);
+
+test("a cancelled registry read never starts, and one in flight is aborted", async () => {
+  const { answer, validate } = await registryFixture();
+  const cancelled = new AbortController();
+  cancelled.abort(new DOMException("left the page", "AbortError"));
+  await expect(validate(cancelled.signal)).rejects.toThrow("left the page");
+  expect(answer).not.toHaveBeenCalled();
+
+  const leaving = new AbortController();
+  let fetchSignal: AbortSignal | undefined;
+  answer.mockImplementation(((_input, init) => new Promise<Response>((_resolve, reject) => {
+    fetchSignal = init?.signal ?? undefined;
+    fetchSignal?.addEventListener("abort", () => reject(fetchSignal!.reason));
+    leaving.abort(new DOMException("left the page", "AbortError"));
+  })) as typeof fetch);
+  await expect(validate(leaving.signal)).rejects.toThrow("left the page");
+  expect(fetchSignal?.aborted).toBe(true);
+  expect(answer).toHaveBeenCalledTimes(1);
+});
+
+test("production accepts only production payloads and verifies the RP in the production registry", async () => {
   const { payload, registry } = await signedRequest();
   const json = (environment: string) => JSON.stringify({ ...payload, environment });
   expect(() => parsePayload(json("production"), "production")).not.toThrow();
@@ -223,9 +328,11 @@ test("production accepts only production payloads and verifies the production RP
   }
   expect(() => parsePayload(json("sandbox"), "staging")).not.toThrow();
   expect(() => parsePayload(json("production"), "staging")).toThrow("staging requests only");
-  const mock = spyOn(globalThis, "fetch").mockImplementation((async input => {
-    expect(String(input)).toBe("/api/rp?id=rp_1");
-    return Response.json(registry);
+  const mock = spyOn(globalThis, "fetch").mockImplementation((async (input, init) => {
+    expect(String(input)).toBe(WORLD_CHAIN_RPC_URL);
+    const reply = rpRegistryReply(String(init?.body), registry);
+    expect(reply.registry).toBe(ENVIRONMENTS.production.rpRegistry);
+    return Response.json(reply.body);
   }) as typeof fetch);
   restore = () => mock.mockRestore();
   await validateSignature(payload.proof_request, signal(), "production");

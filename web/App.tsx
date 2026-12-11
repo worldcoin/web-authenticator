@@ -3,7 +3,7 @@ import { useState } from "react";
 import { AppShell } from "./AppShell";
 import { AuthenticatorAccess } from "./components/AuthenticatorAccess";
 import { consentClient, type ConsentClient } from "./lib/consent";
-import { defaultServices, VerifyPage, type Services } from "./VerifyPage";
+import { defaultServices, VerifyPage, type Services } from "./verify/VerifyPage";
 
 // Only /verify reads the request in the URL. It loads the request from the raw URL and removes
 // the bridge key `k` itself, so the router must not interpret the query: the default JSON codec
@@ -12,7 +12,7 @@ import { defaultServices, VerifyPage, type Services } from "./VerifyPage";
 const parseSearch = (search: string) => (search.length > 1 ? { query: search.slice(1) } : {});
 const stringifySearch = (search: Record<string, unknown>) => (typeof search.query === "string" ? `?${search.query}` : "");
 
-// A new page needs only a route here: the servers serve index.html for every non-file path.
+// A new page needs only a route here: the host serves index.html for every path that is not a file.
 function createAppRouter({ services, consent }: { services: Services; consent: ConsentClient }) {
   const root = createRootRoute({ component: () => <AppShell consent={consent} /> });
   // Both paths share this layout so navigation keeps the unlocked wallet mounted.

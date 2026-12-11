@@ -1,7 +1,5 @@
-import { expect, spyOn, test } from 'bun:test'
+import { expect, test } from 'bun:test'
 import { parseProofResponse } from '../lib/proof-response'
-import { loadIncomingRequest } from '../lib/incoming-request'
-import { encryptedRequest, signedRequest } from '../../tests/integration/fixtures/request'
 import { proofResponse } from './fixtures/proof-response'
 
 test('proof response parsing preserves encoded material, claims and additive metadata', () => {
@@ -38,28 +36,4 @@ test('proof response parsing rejects malformed success bodies without exposing t
 		expect(() => parseProofResponse(JSON.stringify(body))).toThrow('WalletKit returned an invalid proof response.')
 	}
 	expect(() => parseProofResponse('{private invalid json')).toThrow('WalletKit returned an invalid proof response.')
-})
-
-test('invalid or mismatched proof responses never reach the bridge', async () => {
-	const { payload, registry } = await signedRequest()
-	const encrypted = await encryptedRequest(payload)
-	let submissions = 0
-	const fetch = spyOn(globalThis, 'fetch').mockImplementation((async input => {
-		const url = String(input)
-		if (url.startsWith('/api/staging-rp')) return Response.json(registry)
-		if (url.includes('/request/')) return Response.json(encrypted.body)
-		submissions++
-		return new Response(null, { status: 204 })
-	}) as typeof globalThis.fetch)
-	try {
-		const signal = new AbortController().signal
-		const incoming = (await loadIncomingRequest('http://localhost' + encrypted.query, signal, () => {}))!
-		for (const proof of [
-			'{private invalid json',
-			JSON.stringify({ ...proofResponse(), responses: [null] }),
-			JSON.stringify({ ...proofResponse(), error: 'private upstream error' }),
-			JSON.stringify({ ...proofResponse(), id: 'another-request' }),
-		]) await expect(incoming.deliver(proof, signal)).rejects.toThrow('WalletKit returned')
-		expect(submissions).toBe(0)
-	} finally { fetch.mockRestore() }
 })

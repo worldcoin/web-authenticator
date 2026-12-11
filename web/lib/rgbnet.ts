@@ -1,5 +1,5 @@
-// Port of biometric-engines RGBNet preprocessing/decoding and pixel-space NMS.
-// Local capture guidance only; framing mirrors the face engine's checks (ENGINE_FRAMING_V1). Not a verification.
+// Port of FaceEngine's RGBNet preprocessing/decoding and pixel-space NMS.
+// Framing mirrors the face engine's checks (ENGINE_FRAMING_V1) to guide capture. Not a verification.
 export const INPUT_SIZE = 256
 export const ANCHOR_COUNT = 2688
 export type FaceDetection = { box: [number, number, number, number]; landmarks: number[]; score: number }
@@ -8,9 +8,9 @@ export type ModelOutput = { dims: readonly number[]; data: Float32Array }
 // fast_image_resize uses fixed-kernel bilinear interpolation, quantized weights,
 // and rounds the vertical u8 pass before the horizontal pass. Canvas resizing
 // is browser-dependent and does not reproduce this operation.
-function axisWeights(size: number) {
-	const weights = Array.from({ length: INPUT_SIZE }, (_, i) => {
-		const center = ((i + 0.5) * size) / INPUT_SIZE - 0.5
+export function resizeAxisWeights(size: number, outputSize: number) {
+	const weights = Array.from({ length: outputSize }, (_, i) => {
+		const center = ((i + 0.5) * size) / outputSize - 0.5
 		const left = Math.max(0, Math.min(size - 1, Math.floor(center)))
 		const right = Math.max(0, Math.min(size - 1, Math.floor(center) + 1))
 		const fraction = left === right ? 0 : center - Math.floor(center)
@@ -34,8 +34,8 @@ export function prepareRgbnet(rgba: Uint8ClampedArray, width: number, height: nu
 		rgba.length !== width * height * 4
 	)
 		throw new Error('Invalid RGBNet frame dimensions or RGBA buffer')
-	const xs = axisWeights(width),
-		ys = axisWeights(height)
+	const xs = resizeAxisWeights(width, INPUT_SIZE),
+		ys = resizeAxisWeights(height, INPUT_SIZE)
 	const plane = INPUT_SIZE * INPUT_SIZE
 	const output = new Float32Array(3 * plane)
 	const means = [104, 117, 123]
@@ -150,9 +150,7 @@ export function previewCrop(width: number, height: number, viewWidth = 1, viewHe
 }
 
 /**
- * Geometry checks of the face engine's VanillaSelfie captured-image analyzer, which World App iOS uses too.
- * Source: worldcoin/biometric-engines biometric-engines-worker/config/vanilla_selfie.yaml and
- * face_engine/src/nodes/qa/image_capture/{bbox_size,bbox_resolution,bbox_location}.rs.
+ * Geometry checks of the TEE worker's (v0.3.0) PoseGuard captured-image analyzer, run on all four frames.
  * The engine stays authoritative; matching it here avoids capturing frames it will reject.
  */
 export const ENGINE_FRAMING_V1 = Object.freeze({
@@ -165,21 +163,8 @@ export const ENGINE_FRAMING_V1 = Object.freeze({
 	edgeMargin: 0.015,
 })
 
-/** Evaluates the box against the image that will be sent: the preview crop, not the full camera frame. */
-export function faceGuidance(faces: FaceDetection[], width: number, height: number, viewWidth = 1, viewHeight = 1): string {
-	if (![width, height, viewWidth, viewHeight].every(value => Number.isFinite(value) && value > 0)) return 'Waiting for camera preview'
-	if (!faces.length) return 'No face detected'
-	if (faces.length > 1) return 'Keep only one face in view'
-	const [sx, sy, sw, sh] = previewCrop(width, height, viewWidth, viewHeight)
-	const [x1, y1, x2, y2] = faces[0].box
-	const left = (x1 * width - sx) / sw, right = (x2 * width - sx) / sw
-	const top = (y1 * height - sy) / sh, bottom = (y2 * height - sy) / sh
-	const { minRelativeSize, maxRelativeSize, minResolutionPx, edgeMargin } = ENGINE_FRAMING_V1
-	const relativeWidth = right - left, relativeHeight = bottom - top
-	// Size before edges: an oversized face also crosses the margin, and "farther" is the actionable cue.
-	if (Math.min(relativeWidth, relativeHeight) <= minRelativeSize) return 'Move closer'
-	if (relativeWidth * sw <= minResolutionPx || relativeHeight * sh <= minResolutionPx) return 'Move closer'
-	if (Math.max(relativeWidth, relativeHeight) >= maxRelativeSize) return 'Move farther away'
-	if (left < edgeMargin || top < edgeMargin || right > 1 - edgeMargin || bottom > 1 - edgeMargin) return 'Center your face'
-	return 'Face positioned'
+export function isFaceTooSmall(relativeWidth: number, relativeHeight: number, imageWidth: number, imageHeight: number): boolean {
+	const { minRelativeSize, minResolutionPx } = ENGINE_FRAMING_V1
+	return Math.min(relativeWidth, relativeHeight) <= minRelativeSize ||
+		Math.min(relativeWidth * imageWidth, relativeHeight * imageHeight) <= minResolutionPx
 }
