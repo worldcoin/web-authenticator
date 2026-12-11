@@ -4,13 +4,15 @@ import { logPoseGuardEvent, logPoseGuardStep } from "../flow-logging";
 import { CAPTURE_HOLD_DURATION_MS_V1 } from "../hold-steady-progress";
 import { isFaceTooSmall } from "../rgbnet";
 import { grabFrame, type CaptureState } from "../selfie-capture";
-import type { EngineTarget } from "./engine-checks";
+import { axisMatches, driftLimit, ENGINE_POSE_V1, enginePose, occlusionFailure, type EngineTarget } from "./engine-checks";
 import type { ImageSize, PoseGate, PoseGuardImages, PoseGuardPrompt, PoseObservation, PoseTarget } from "./types";
 import { openPoseDetector } from "./worker";
 
 const CHALLENGE_TIMEOUT_MS = 45_000;
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const SAMPLE_GAP_MS = 1_000;
+// Degrees kept inside the TEE's pose limits, because the browser's pose estimate is not FaceEngine's.
+const POSE_ESTIMATE_MARGIN = 2;
 // The TEE issues the prompt; WalletKit types it but does not check it at runtime.
 const PoseGuardPromptSchema = z.object({
   targets: z.array(z.object({
@@ -19,6 +21,13 @@ const PoseGuardPromptSchema = z.object({
   }).refine(target => target.targetPitch !== 0 || target.targetYaw !== 0)).length(3),
   captureTimeoutMs: z.number().min(1),
 });
+// Replaces the step's instruction while the frame fails for one of these reasons.
+const GATE_TITLES: Partial<Record<PoseGate, string>> = {
+  too_small: "Move closer",
+  glasses: "Take your glasses off",
+  mask: "Take off your mask",
+  occluded: "Keep your face clear",
+};
 const DIRECTIONS = ["right", "up and right", "up", "up and left", "left", "down and left", "down", "down and right"];
 
 export interface PoseFrame {
@@ -208,7 +217,7 @@ export async function collectPoseGuardImages(
               });
             }
           } else {
-            update({ ...phase, title: gate === "too_small" ? "Move closer" : title, phase: "framing", hint: "", progress: completed / steps.length });
+            update({ ...phase, title: GATE_TITLES[gate] ?? title, phase: "framing", hint: "", progress: completed / steps.length });
           }
         } finally {
           frame.release();
@@ -237,13 +246,36 @@ export function poseDirection(target: PoseTarget): { degrees: number; label: str
 
 function poseGate(pose: PoseObservation | null, target: PoseTarget | null, [width, height]: ImageSize): PoseGate {
   if (!pose) return "no_estimate";
-  const { left, right, top, bottom, pitch, yaw } = pose;
+  const { left, right, top, bottom } = pose;
   if (left < 0.02 || right > 0.98 || top < 0.02 || bottom > 0.98) return "framing";
   if (isFaceTooSmall(right - left, bottom - top, width, height)) return "too_small";
-  const yawMatches = Math.abs(yaw - (target?.yaw ?? 0)) <= (target ? 8 : 6);
-  const pitchMatches = Math.abs(pitch - (target?.pitch ?? 0)) <= (target ? 8 : 10);
+  const { yawMatches, pitchMatches } = target ? targetMatch(pose, target) : centralMatch(pose);
   if (!pitchMatches) return yawMatches ? "pitch" : "pitch_and_yaw";
-  return yawMatches ? "aligned" : "yaw";
+  if (!yawMatches) return "yaw";
+  // The TEE runs OcclusionModelValidator on every PoseGuard frame, after its head pose check. Without scores the TEE
+  // alone decides.
+  const occlusion = pose.occlusion ? occlusionFailure(pose.occlusion) : undefined;
+  if (occlusion === "glasses" || occlusion === "mask") return occlusion;
+  return occlusion ? "occluded" : "aligned";
+}
+
+/** The TEE checks the central frame with FaceEngine's HeadPoseValidator. */
+function centralMatch(pose: PoseObservation): { yawMatches: boolean; pitchMatches: boolean } {
+  const { maxYaw, minPitch, maxPitch } = ENGINE_POSE_V1.central;
+  const { pitch, yaw } = enginePose(pose);
+  return {
+    yawMatches: Math.abs(yaw) <= maxYaw - POSE_ESTIMATE_MARGIN,
+    pitchMatches: pitch >= minPitch + POSE_ESTIMATE_MARGIN && pitch <= maxPitch - POSE_ESTIMATE_MARGIN,
+  };
+}
+
+/** The worker's own challenge check, `axisMatches`, with every limit tightened by the estimate margin. */
+function targetMatch({ pitch, yaw }: PoseObservation, target: PoseTarget): { yawMatches: boolean; pitchMatches: boolean } {
+  const undershoot = ENGINE_POSE_V1.challenge.pose - POSE_ESTIMATE_MARGIN;
+  return {
+    yawMatches: axisMatches(yaw, target.yaw, undershoot, driftLimit(target, "yaw") - POSE_ESTIMATE_MARGIN),
+    pitchMatches: axisMatches(pitch, target.pitch, undershoot, driftLimit(target, "pitch") - POSE_ESTIMATE_MARGIN),
+  };
 }
 
 async function encodePng(frame: HTMLCanvasElement, signal: AbortSignal): Promise<Uint8Array> {

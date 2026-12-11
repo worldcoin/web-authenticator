@@ -1,15 +1,21 @@
 import * as ort from "onnxruntime-web/wasm";
 import wasmUrl from "onnxruntime-web/ort-wasm-simd-threaded.wasm?url";
 import wasmModuleUrl from "onnxruntime-web/ort-wasm-simd-threaded.mjs?url";
+import { FACE_OCCLUSION_MODEL } from "../../../config/face-occlusion-model";
 import { HEAD_POSE_MODEL } from "../../../config/head-pose-model";
+import { logOcclusionUnavailable } from "../flow-logging";
 import rgbnet from "../rgbnet-model.json";
 import { decodeRgbnet, INPUT_SIZE, prepareRgbnet, resizeAxisWeights, type FaceDetection } from "../rgbnet";
-import { eyeRoll } from "./engine-checks";
+import { eyeRoll, occlusionCrop, type OcclusionScores } from "./engine-checks";
 import type { PoseObservation, PoseWorkerRequest, PoseWorkerResponse } from "./types";
 
 const POSE_SIZE = 224;
+const OCCLUSION_SIZE = 224;
+const IMAGENET_MEAN = [0.485, 0.456, 0.406];
+const IMAGENET_STD = [0.229, 0.224, 0.225];
 let detector: ort.InferenceSession | undefined;
 let estimator: ort.InferenceSession | undefined;
+let occlusion: ort.InferenceSession | undefined;
 
 self.onmessage = async ({ data }: MessageEvent<PoseWorkerRequest>) => {
   try {
@@ -50,6 +56,18 @@ async function initialize() {
     estimator.inputNames.length !== 1 || estimator.outputNames.length !== 1) {
     throw new Error("Unexpected FaceEngine model interface.");
   }
+  // Optional: until it loads, or if it cannot, the TEE alone checks occlusion.
+  void loadOcclusion(options);
+}
+
+async function loadOcclusion(options: ort.InferenceSession.SessionOptions) {
+  try {
+    const session = await ort.InferenceSession.create(await loadModel(FACE_OCCLUSION_MODEL), options);
+    if (session.inputNames.length !== 1 || session.outputNames.length !== 1) throw new Error("Unexpected occlusion model interface.");
+    occlusion = session;
+  } catch (error) {
+    logOcclusionUnavailable(error);
+  }
 }
 
 async function loadModel(model: { url: string; bytes: number; sha256: string }) {
@@ -80,7 +98,7 @@ async function analyze(frame: ImageBitmap): Promise<PoseObservation | null> {
     const face = faces[0];
     const input = poseInput(data, width, height, face);
     if (!input) return null;
-    return await infer(estimator, input, POSE_SIZE, outputs => {
+    const pose = await infer(estimator, input, POSE_SIZE, outputs => {
       const raw = outputs[0]?.data;
       if (!(raw instanceof Float32Array) || raw.length !== 2 || !raw.every(Number.isFinite)) {
         throw new Error("Unexpected pose model output.");
@@ -93,6 +111,9 @@ async function analyze(frame: ImageBitmap): Promise<PoseObservation | null> {
         roll: eyeRoll(face.landmarks),
       };
     });
+    const session = occlusion;
+    const crop = session && occlusionInput(data, width, height, pose);
+    return { ...pose, occlusion: session && crop ? await infer(session, crop, OCCLUSION_SIZE, readOcclusion) : null };
   } finally {
     data.fill(0);
     canvas.width = canvas.height = 1;
@@ -111,6 +132,15 @@ async function infer<T>(session: ort.InferenceSession, pixels: Float32Array, siz
   }
 }
 
+function readOcclusion(outputs: ort.Tensor[]): OcclusionScores {
+  const raw = outputs[0]?.data;
+  if (!(raw instanceof Float32Array) || raw.length !== 5 || !raw.every(Number.isFinite)) {
+    throw new Error("Unexpected occlusion model output.");
+  }
+  const [unoccluded, glasses, mask, other, hair] = raw;
+  return { unoccluded, glasses, mask, other, hair };
+}
+
 function poseInput(data: Uint8ClampedArray, width: number, height: number, face: FaceDetection) {
   const [left, top, right, bottom] = face.box;
   const boxWidth = (right - left) * width, boxHeight = (bottom - top) * height;
@@ -120,19 +150,35 @@ function poseInput(data: Uint8ClampedArray, width: number, height: number, face:
   const x0 = Math.max(0, Math.trunc(left * width - padX)), y0 = Math.max(0, Math.trunc(top * height - padY));
   const x1 = Math.min(width, Math.trunc(right * width + padX)), y1 = Math.min(height, Math.trunc(bottom * height + padY));
   if (x1 <= x0 || y1 <= y0) return null;
-  const xs = resizeAxisWeights(x1 - x0, POSE_SIZE), ys = resizeAxisWeights(y1 - y0, POSE_SIZE);
-  const plane = POSE_SIZE * POSE_SIZE;
+  return resizedPlanes(data, width, [x0, y0, x1, y1], POSE_SIZE, pixel => (pixel / 255 - 0.5) / 0.25);
+}
+
+/** OcclusionModel's input: its padded face crop, resized and ImageNet-normalized in RGB order. */
+function occlusionInput(data: Uint8ClampedArray, width: number, height: number, box: PoseObservation) {
+  const [x0, y0, x1, y1] = occlusionCrop(box, width, height);
+  if (x1 <= x0 || y1 <= y0) return null;
+  return resizedPlanes(data, width, [x0, y0, x1, y1], OCCLUSION_SIZE,
+    (pixel, channel) => (pixel / 255 - IMAGENET_MEAN[channel]) / IMAGENET_STD[channel]);
+}
+
+/** Resizes the RGBA crop [x0, y0, x1, y1) to `size` square, as normalized planar RGB. */
+function resizedPlanes(
+  data: Uint8ClampedArray, width: number, [x0, y0, x1, y1]: readonly [number, number, number, number], size: number,
+  normalize: (pixel: number, channel: number) => number,
+) {
+  const xs = resizeAxisWeights(x1 - x0, size), ys = resizeAxisWeights(y1 - y0, size);
+  const plane = size * size;
   const result = new Float32Array(3 * plane);
-  for (let y = 0; y < POSE_SIZE; y++) {
+  for (let y = 0; y < size; y++) {
     const vertical = ys[y];
-    for (let x = 0; x < POSE_SIZE; x++) {
+    for (let x = 0; x < size; x++) {
       const horizontal = xs[x];
       for (let channel = 0; channel < 3; channel++) {
         const sample = (row: number, column: number) => data[((y0 + row) * width + x0 + column) * 4 + channel];
         const a = Math.round((sample(vertical.left, horizontal.left) * vertical.a + sample(vertical.right, horizontal.left) * vertical.b) / vertical.scale);
         const b = Math.round((sample(vertical.left, horizontal.right) * vertical.a + sample(vertical.right, horizontal.right) * vertical.b) / vertical.scale);
         const pixel = Math.min(255, Math.round((a * horizontal.a + b * horizontal.b) / horizontal.scale));
-        result[channel * plane + y * POSE_SIZE + x] = (pixel / 255 - 0.5) / 0.25;
+        result[channel * plane + y * size + x] = normalize(pixel, channel);
       }
     }
   }

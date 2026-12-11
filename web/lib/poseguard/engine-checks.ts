@@ -2,17 +2,72 @@ import { ENGINE_FRAMING_V1 } from "../rgbnet";
 import type { PoseObservation } from "./types";
 
 /**
- * The TEE worker's (v0.3.0) PoseGuard selfie pose and illumination checks, in FaceEngine signs (positive pitch points up).
- * The TEE stays authoritative; the dev diagnostics check captured frames against these.
+ * The TEE worker's PoseGuard selfie pose, illumination and occlusion checks, in FaceEngine signs (positive pitch points up).
+ * The TEE stays authoritative; the capture gate and the dev diagnostics check frames against these.
  */
 export const ENGINE_POSE_V1 = Object.freeze({
   // HeadPoseValidator on the central frame: every bound is exclusive.
   central: { maxYaw: 18, minPitch: -20, maxPitch: 6, maxRoll: 45 },
-  // PoseGuardModel on each challenge frame: deviation from the target, whose roll is 0.
-  challengeTolerance: 10,
+  // The worker's own check of each challenge frame (`poseguard_challenge_tolerances`); see `axisMatches`. Roll stays
+  // within `pose` of 0.
+  challenge: { pose: 10, turnPitch: 30 },
 });
 
+/** A turn is a target at pitch 0 with a non-zero yaw. */
+export function isTurn(target: EngineTarget): boolean {
+  return target.pitch === 0 && target.yaw !== 0;
+}
+
+/**
+ * The worker's check of one challenge axis, with `angle` and `target` in the same signs. An axis with a non-zero target
+ * passes from `undershoot` short of the target onwards, however far past it; an axis targeted at 0 passes within `drift`.
+ */
+export function axisMatches(angle: number, target: number, undershoot: number, drift: number): boolean {
+  return target === 0 ? Math.abs(angle) <= drift : Math.sign(target) * angle >= Math.abs(target) - undershoot;
+}
+
+/** How far an axis may drift from 0 when its target is 0: a turn's pitch gets `turnPitch`, everything else `pose`. */
+export function driftLimit(target: EngineTarget, axis: "pitch" | "yaw"): number {
+  const { pose, turnPitch } = ENGINE_POSE_V1.challenge;
+  return axis === "pitch" && isTurn(target) ? turnPitch : pose;
+}
+
 export const ENGINE_ILLUMINATION_V1 = Object.freeze({ minMean: 40, maxMean: 200, maxVariance: 0.08 });
+
+// OcclusionModelValidator on every PoseGuard frame. Sunglasses detection is off (exposure threshold 1.0), so a
+// glasses failure is always reported as glasses, and hair never fails.
+export const ENGINE_OCCLUSION_V1 = Object.freeze({ minUnoccluded: 0.05, maxGlasses: 0.6, maxMask: 0.6, maxOther: 0.35, maxHair: 1 });
+// OcclusionModel's crop: the face box widened by this fraction of its size on every side, then clipped to the image.
+const OCCLUSION_CROP_PADDING = 0.2;
+
+/** OcclusionModel's five independent probabilities, in the model's output order. */
+export type OcclusionScores = { unoccluded: number; glasses: number; mask: number; other: number; hair: number };
+export type Occlusion = "glasses" | "mask" | "other" | "hair";
+
+/** OcclusionModelValidator: a face clear enough passes outright; otherwise the first occlusion over its limit fails it. */
+export function occlusionFailure(scores: OcclusionScores): Occlusion | undefined {
+  const { minUnoccluded, maxGlasses, maxMask, maxOther, maxHair } = ENGINE_OCCLUSION_V1;
+  if (scores.unoccluded > minUnoccluded) return;
+  if (scores.glasses > maxGlasses) return "glasses";
+  if (scores.mask > maxMask) return "mask";
+  if (scores.other > maxOther) return "other";
+  if (scores.hair > maxHair) return "hair";
+}
+
+/**
+ * SubjectFace::crop_face for the occlusion model: pixel bounds [x0, y0, x1, y1). FaceEngine computes them in f32
+ * and truncates, so the steps here round to f32 in the same order.
+ */
+export function occlusionCrop(box: Pick<PoseObservation, "left" | "top" | "right" | "bottom">, width: number, height: number) {
+  const f = Math.fround;
+  const padX = f(OCCLUSION_CROP_PADDING * f(f(f(box.right) - f(box.left)) * width));
+  const padY = f(OCCLUSION_CROP_PADDING * f(f(f(box.bottom) - f(box.top)) * height));
+  const edge = (value: number, size: number, pad: number) => Math.trunc(f(f(f(value) * size) + pad));
+  return [
+    Math.max(edge(box.left, width, -padX), 0), Math.max(edge(box.top, height, -padY), 0),
+    Math.min(edge(box.right, width, padX), width), Math.min(edge(box.bottom, height, padY), height),
+  ] as const;
+}
 
 export type EnginePose = { pitch: number; yaw: number; roll: number };
 export type EngineTarget = { pitch: number; yaw: number };
@@ -60,10 +115,10 @@ export function engineChecks(
     alignmentCheck(pose, edgeMargin),
   ];
   if (target) {
-    const tolerance = ENGINE_POSE_V1.challengeTolerance;
+    const { pose: tolerance } = ENGINE_POSE_V1.challenge;
     checks.push(
-      check("poseguard yaw", "PoseGuardTargetMismatch", Math.abs(angles.yaw - target.yaw), `≤ ${tolerance}°`, value => value <= tolerance),
-      check("poseguard pitch", "PoseGuardTargetMismatch", Math.abs(angles.pitch - target.pitch), `≤ ${tolerance}°`, value => value <= tolerance),
+      challengeAxisCheck("yaw", angles.yaw, target),
+      challengeAxisCheck("pitch", angles.pitch, target),
       check("poseguard roll", "PoseGuardTargetMismatch", Math.abs(angles.roll), `≤ ${tolerance}°`, value => value <= tolerance),
     );
   } else {
@@ -75,6 +130,7 @@ export function engineChecks(
       check("head_pose_validator", "HeadPoseRoll", Math.abs(angles.roll), `< ${maxRoll}°`, value => value < maxRoll),
     );
   }
+  if (pose.occlusion) checks.push(...occlusionChecks(pose.occlusion));
   if (pixels) {
     const { mean, variance } = faceIllumination(pixels, width, height, pose);
     const { minMean, maxMean, maxVariance } = ENGINE_ILLUMINATION_V1;
@@ -118,6 +174,30 @@ function alignmentCheck(box: Pick<PoseObservation, "left" | "top" | "right" | "b
   ];
   const closest = edges.reduce((nearest, edge) => edge.gap < nearest.gap ? edge : nearest);
   return check("face_alignment_validator", closest.reason, closest.gap, `≥ ${edgeMargin}`, value => value >= edgeMargin);
+}
+
+/** A targeted axis shows how far short of its target the frame stopped (negative past it); an axis at 0 shows its drift. */
+function challengeAxisCheck(axis: "pitch" | "yaw", angle: number, target: EngineTarget): EngineCheck {
+  const { pose: undershoot } = ENGINE_POSE_V1.challenge;
+  const goal = target[axis];
+  if (goal === 0) {
+    const drift = driftLimit(target, axis);
+    return check(`poseguard ${axis}`, "PoseGuardTargetMismatch", Math.abs(angle), `≤ ${drift}°`, () => axisMatches(angle, goal, undershoot, drift));
+  }
+  return check(`poseguard ${axis}`, "PoseGuardTargetMismatch", Math.abs(goal) - Math.sign(goal) * angle, `≤ ${undershoot}° short, no limit past`,
+    () => axisMatches(angle, goal, undershoot, 0));
+}
+
+/** One row per OcclusionModelValidator limit. A row fails exactly when `occlusionFailure`, and so the capture gate, names it. */
+function occlusionChecks(scores: OcclusionScores): EngineCheck[] {
+  const { minUnoccluded, maxGlasses, maxMask, maxOther } = ENGINE_OCCLUSION_V1;
+  const failure = occlusionFailure(scores);
+  const limit = (max: number) => `≤ ${max}, or clear (${scores.unoccluded.toFixed(3)}) > ${minUnoccluded}`;
+  return [
+    check("occlusion_model_validator", "GlassesOcclusionDetected", scores.glasses, limit(maxGlasses), () => failure !== "glasses"),
+    check("occlusion_model_validator", "MaskOcclusionDetected", scores.mask, limit(maxMask), () => failure !== "mask"),
+    check("occlusion_model_validator", "OtherOcclusionDetected", scores.other, limit(maxOther), () => failure !== "other"),
+  ];
 }
 
 function check(name: string, reason: string, value: number, limit: string, passes: (value: number) => boolean): EngineCheck {
