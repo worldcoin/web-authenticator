@@ -26,7 +26,10 @@ function fixtureIssuer(origin: string | URL = "https://signup.test"): PresenceIs
   };
 }
 
-function cameraFrames(pitch = -17) {
+function cameraFrames(
+  pitch = -17,
+  encode: (marker: number, signal: AbortSignal) => Promise<Uint8Array> = async marker => Uint8Array.of(marker),
+) {
   // Include an out-of-tolerance frame before the final accepted image at each target.
   const readings = [
     [0, 0, 0], [600, 0, 0], [1200, 0, 0],
@@ -46,12 +49,38 @@ function cameraFrames(pitch = -17) {
       timestamp,
       pose: { yaw, pitch, roll: 0, left: 0.2, right: 0.8, top: 0.2, bottom: 0.8 },
       dimensions: { png: [758, 1080] },
-      async png() { encoded.push(marker); return Uint8Array.of(marker); },
+      png(signal) { encoded.push(marker); return encode(marker, signal); },
       release() { released.push(marker); },
     };
   };
   return { readFrame, encoded, released };
 }
+
+/** PNG encodes that finish when the test says so, and reject when their signal aborts, as the PNG encoder's do. */
+function manualEncodes() {
+  const started: number[] = [];
+  const settlers = new Map<number, { finish: () => Uint8Array; fail: (error: unknown) => void }>();
+  const encode = (marker: number, signal: AbortSignal) => new Promise<Uint8Array>((resolve, reject) => {
+    started.push(marker);
+    settlers.set(marker, {
+      finish: () => { const bytes = Uint8Array.of(marker, marker); resolve(bytes); return bytes; },
+      fail: reject,
+    });
+    signal.addEventListener("abort", () => reject(signal.reason), { once: true });
+  });
+  return {
+    encode,
+    started,
+    finish: (marker: number) => settlers.get(marker)!.finish(),
+    fail: (marker: number, error: unknown) => settlers.get(marker)!.fail(error),
+  };
+}
+
+async function until(condition: () => boolean) {
+  while (!condition()) await new Promise(resolve => setTimeout(resolve, 1));
+}
+
+const zeroed = (bytes: Uint8Array) => bytes.every(byte => byte === 0);
 
 test.each([
   { issuedPitch: 17, direction: "up", degrees: 90 },
@@ -83,6 +112,66 @@ test.each([
   expect(camera.encoded).toEqual([2, 5, 8, 11]);
   expect(confirmations).toEqual([1, 2, 3, 4]);
   expect(camera.released).toHaveLength(12);
+});
+
+test("shows each next target while earlier PNGs encode, and returns the PNGs in step order", async () => {
+  const encodes = manualEncodes();
+  const camera = cameraFrames(-17, encodes.encode);
+  const shown: { step: number; encoding: number }[] = [];
+  const capture = collectPoseGuardImages(prompt, new AbortController().signal, camera.readFrame, state => {
+    const step = state.poseStep?.index;
+    if (state.phase === "framing" && step && step !== shown.at(-1)?.step) shown.push({ step, encoding: encodes.started.length });
+  });
+  await until(() => encodes.started.length === 4);
+  expect(shown).toEqual([{ step: 1, encoding: 0 }, { step: 2, encoding: 1 }, { step: 3, encoding: 2 }, { step: 4, encoding: 3 }]);
+  for (const marker of [11, 5, 8, 2]) encodes.finish(marker);
+  const images = await capture;
+  expect([images.centralPng, ...images.captures].map(frame => frame[0])).toEqual([2, 5, 8, 11]);
+});
+
+test.each([
+  { label: "during the capture", failed: 5, finished: [2] },
+  { label: "after the last step", failed: 11, finished: [2, 5, 8] },
+])("fails with the error of an encode that fails $label, and zeroes the PNGs already encoded", async ({ failed, finished }) => {
+  const encodes = manualEncodes();
+  const camera = cameraFrames(-17, encodes.encode);
+  const failure = new Error("Could not capture a PNG frame.");
+  const capture = collectPoseGuardImages(prompt, new AbortController().signal, camera.readFrame, () => {});
+  await until(() => encodes.started.includes(failed));
+  const kept = finished.map(marker => encodes.finish(marker));
+  encodes.fail(failed, failure);
+  await expect(capture).rejects.toBe(failure);
+  expect(kept.every(zeroed)).toBe(true);
+  // No step after the failed encode takes a frame.
+  expect(camera.encoded).toEqual([2, 5, 8, 11].filter(marker => marker <= failed));
+});
+
+test("zeroes the PNG when the capture observer throws", async () => {
+  const encodes = manualEncodes();
+  const camera = cameraFrames(-17, encodes.encode);
+  const failure = new Error("Diagnostics failed");
+  const capture = collectPoseGuardImages(prompt, new AbortController().signal, camera.readFrame, () => {}, {
+    started() {},
+    gated() {},
+    captured() { throw failure; },
+  });
+  await until(() => encodes.started.includes(2));
+  const central = encodes.finish(2);
+  await expect(capture).rejects.toBe(failure);
+  expect(zeroed(central)).toBe(true);
+});
+
+test("zeroes the encoded PNGs when the capture is aborted while an encode is pending", async () => {
+  const encodes = manualEncodes();
+  const camera = cameraFrames(-17, encodes.encode);
+  const controller = new AbortController();
+  const reason = new Error("Enrollment cancelled");
+  const capture = collectPoseGuardImages(prompt, controller.signal, camera.readFrame, () => {});
+  await until(() => encodes.started.length === 2);
+  const central = encodes.finish(2);
+  controller.abort(reason);
+  await expect(capture).rejects.toBe(reason);
+  expect(zeroed(central)).toBe(true);
 });
 
 test.each([

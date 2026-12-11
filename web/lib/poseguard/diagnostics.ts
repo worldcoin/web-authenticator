@@ -30,6 +30,7 @@ export type DiagnosticFrame = {
   bytes: number;
   heldMs: number;
   durationMs: number;
+  encodeMs: number;
   /** A blob: URL of the PNG that was sent; revoked when the attempt is dropped. */
   imageUrl: string;
   checks: EngineCheck[];
@@ -186,6 +187,7 @@ function diagnosticFrame(frame: CapturedPoseFrame, bytes: number, imageUrl: stri
     bytes,
     heldMs: frame.heldMs,
     durationMs: frame.durationMs,
+    encodeMs: frame.encodeMs,
     imageUrl,
     checks: engineChecks({ pose: frame.pose, width: frame.size[0], height: frame.size[1], target: frame.target }),
   };

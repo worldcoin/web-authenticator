@@ -16,7 +16,7 @@ test("shows each step's capture and marks the step the TEE rejected", () => {
     attempt.gated(1, "pitch");
     attempt.captured({
       step: 1, target: null, pose: { yaw: 0, pitch: -8, roll: 0, left: 0.2, right: 0.8, top: 0.2, bottom: 0.8 },
-      png: Uint8Array.of(1), size: [758, 1080], heldMs: 1200, durationMs: 2400,
+      png: Uint8Array.of(1), size: [758, 1080], heldMs: 1200, durationMs: 2400, encodeMs: 21,
     });
     attempt.rejected({ status: "failed", reason: "quality_rejected" });
   });
@@ -27,6 +27,7 @@ test("shows each step's capture and marks the step the TEE rejected", () => {
   expect(steps).toHaveLength(4);
   expect(steps[0].textContent).toContain("← rejected");
   expect(steps[0].textContent).toContain("758×1080 PNG");
+  expect(steps[0].textContent).toContain("held 1200 ms, step took 2400 ms, PNG 21 ms");
   expect(steps[0].textContent).toContain("head_pose_validator → HeadPosePitchTooHigh");
   expect(steps[1].textContent).toContain("Not captured.");
   expect(view.getByText(/TEE rejected step 1/).textContent).toContain("quality_rejected");
