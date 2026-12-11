@@ -11,46 +11,20 @@ export interface EnrollmentCapture {
   readonly attestation_header: string;
 }
 
-const FIELDS = [
+export const ENROLLMENT_FIELDS = [
   "contract_version", "sub", "capture_id", "timestamp",
   "face_embedding_shares_0", "face_embedding_shares_1", "face_embedding_shares_2",
   "face_embedding_version", "face_embedding_type", "face_embedding_inference_backend",
   "pcp_version", "associated_data_hash",
 ] as const;
 
-export const EnrollmentCaptureSchema: z.ZodType<EnrollmentCapture> = z.object({
+export const EnrollmentCapture: z.ZodType<EnrollmentCapture> = z.object({
   fields: z.array(z.object({
     name: z.string(),
     value: z.string().min(1).refine(value => new TextEncoder().encode(value).length <= 8192),
-  })).length(FIELDS.length),
+  })).length(ENROLLMENT_FIELDS.length),
   attestation_header: z.string().refine(value => canonicalBase64(value, 1, 12_000)),
 });
-
-/** Validate the invariants of a schema-parsed capture without normalizing attested fields. */
-export function validateEnrollmentCapture(value: EnrollmentCapture): { sub: string; captureId: string } {
-  const fields = new Map<string, string>();
-  const allowed = new Set<string>(FIELDS);
-  for (const field of value.fields) {
-    if (!allowed.has(field.name) || fields.has(field.name)) {
-      throw new TypeError("Invalid or duplicate TEE enrollment field");
-    }
-    fields.set(field.name, field.value);
-  }
-  const sub = fields.get("sub");
-  const captureId = fields.get("capture_id");
-  const timestamp = fields.get("timestamp")!;
-  if (fields.get("contract_version") !== "2" || !isCanonicalSubject(sub) || !isCanonicalUuid(captureId) ||
-    !/^[1-9][0-9]{0,18}$/.test(timestamp) || BigInt(timestamp) > 9_223_372_036_854_775_807n ||
-    !/^0x[0-9a-f]{64}$/.test(fields.get("associated_data_hash")!)) {
-    throw new TypeError("Invalid TEE enrollment identifiers or contract version");
-  }
-  for (const party of [0, 1, 2]) {
-    if (!canonicalBase64(fields.get(`face_embedding_shares_${party}`)!, 48, 6144)) {
-      throw new TypeError("Invalid encrypted enrollment share");
-    }
-  }
-  return { sub, captureId };
-}
 
 export function isCanonicalUuid(value: unknown): value is string {
   return typeof value === "string" &&
@@ -62,7 +36,7 @@ export function isCanonicalSubject(value: unknown): value is string {
   return typeof value === "string" && /^0x[1-9a-f][0-9a-f]{0,63}$/.test(value);
 }
 
-function canonicalBase64(value: string, minBytes: number, maxBytes: number): boolean {
+export function canonicalBase64(value: string, minBytes: number, maxBytes: number): boolean {
   if (value.length > Math.ceil(maxBytes / 3) * 4 || value.length % 4 !== 0) return false;
   try {
     const bytes = atob(value);

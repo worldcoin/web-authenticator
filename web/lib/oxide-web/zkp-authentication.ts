@@ -1,6 +1,6 @@
 import { keccak256, stringToHex } from "viem";
 import { z } from "zod";
-import { isCanonicalUuid } from "./face-enrollment-contract";
+import { isCanonicalUuid } from "../../schemas/face-enrollment";
 import { fetchUncredentialed } from "../fetch-uncredentialed";
 import { InvalidResponseBodyError, readJson } from "../response-body";
 

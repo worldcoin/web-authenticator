@@ -1,9 +1,10 @@
 import { pause } from '../async'
-import { type EnrollmentCapture, EnrollmentCaptureSchema, validateEnrollmentCapture } from './face-enrollment-contract'
+import { validateEnrollmentCapture } from '../face-enrollment'
+import { EnrollmentCapture } from '../../schemas/face-enrollment'
+import { EnrollmentReceipt, FaceApiErrorResponse, FaceIdentityStatusResponse, SubmissionAcceptance } from '../../schemas/face-api'
 import { fetchUncredentialed } from '../fetch-uncredentialed'
 import { assertEnrollmentChallengeLive, type WebEnrollmentChallenge } from './zkp-authentication'
 import { InvalidResponseBodyError, readJson } from '../response-body'
-import { EnrollmentReceiptSchema, FaceIdentityStatusResponseSchema, type FaceIdentityStatusResponse, SignupServiceErrorSchema, SubmissionAcceptanceSchema } from './pop-face-api-contract'
 import { signWebEnrollmentRequest } from '../web-request-proof'
 
 export interface EnrollmentAuthorization {
@@ -17,11 +18,6 @@ const MAX_PROOF_BYTES = 768 * 1024
 const REQUEST_TIMEOUT_MS = 10_000
 const POLLING_TIMEOUT_MS = 120_000
 const UNCONFIRMED_SUBMISSION = 'Enrollment submission could not be confirmed. Keep this capture and check its status.'
-
-export interface EnrollmentReceipt {
-	sub: string
-	captureId: string
-}
 
 export type EnrollmentResult = EnrollmentReceipt & (
 	| { state: 'completed'; credential: Uint8Array }
@@ -67,7 +63,7 @@ export class PoPFaceApiClient {
 	): Promise<EnrollmentReceipt> {
 		signal.throwIfAborted()
 		assertEnrollmentChallengeLive(challenge)
-		const parsedCapture = EnrollmentCaptureSchema.safeParse(capture)
+		const parsedCapture = EnrollmentCapture.safeParse(capture)
 		if (!parsedCapture.success) throw new TypeError('Invalid TEE enrollment bundle')
 		const bundle = parsedCapture.data
 		const identity = validateEnrollmentCapture(bundle)
@@ -93,7 +89,7 @@ export class PoPFaceApiClient {
 			signal.throwIfAborted()
 			assertEnrollmentChallengeLive(challenge)
 			onSend?.(identity)
-			const parsed = SubmissionAcceptanceSchema.safeParse(await requestJson(url, {
+			const parsed = SubmissionAcceptance.safeParse(await requestJson(url, {
 				method: 'PUT',
 				headers: {
 					'Content-Type': contentType,
@@ -163,10 +159,10 @@ export class PoPFaceApiClient {
 	/** Fetches the same identity-status DTO used by Oxide, selected by v4 subject. */
 	// TODO: Add GET auth once agreed: https://github.com/worldcoin/web-authenticator/pull/36#discussion_r4585357470
 	async getIdentityStatus(sub: string, signal: AbortSignal): Promise<FaceIdentityStatusResponse> {
-		if (!EnrollmentReceiptSchema.shape.sub.safeParse(sub).success) return invalidResponse()
+		if (!EnrollmentReceipt.shape.sub.safeParse(sub).success) return invalidResponse()
 		const url = endpoint(this.signupEndpoint)
 		url.searchParams.set('sub', sub)
-		const parsed = FaceIdentityStatusResponseSchema.safeParse(await requestJson(url, { method: 'GET' }, 200, signal))
+		const parsed = FaceIdentityStatusResponse.safeParse(await requestJson(url, { method: 'GET' }, 200, signal))
 		if (!parsed.success) return invalidResponse()
 		return parsed.data
 	}
@@ -189,7 +185,7 @@ async function requestJson(url: URL, init: RequestInit, expectedStatus: number, 
 			if (value && typeof value === 'object' && !Array.isArray(value) && Object.keys(value).length === 0) {
 				throw new SignupServiceError(`Signup service returned HTTP ${response.status}.`, 'http_error', retryable, response.status)
 			}
-			const parsed = SignupServiceErrorSchema.safeParse(value)
+			const parsed = FaceApiErrorResponse.safeParse(value)
 			if (!parsed.success) return invalidResponse()
 			const error = parsed.data
 			throw new SignupServiceError(`Signup service returned ${error.error}.`, error.error, error.retryable ?? retryable, response.status)
@@ -228,7 +224,7 @@ function decodeBase64Bytes(value: string): Uint8Array {
 }
 
 function validateReceipt(receipt: EnrollmentReceipt): void {
-	const parsed = EnrollmentReceiptSchema.safeParse(receipt)
+	const parsed = EnrollmentReceipt.safeParse(receipt)
 	if (!parsed.success) return invalidResponse()
 }
 

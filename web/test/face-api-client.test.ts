@@ -1,10 +1,10 @@
 import { expect, spyOn, test } from 'bun:test'
 import {
-	type EnrollmentReceipt,
 	SignupServiceError,
 	PoPFaceApiClient,
-} from '../lib/oxide-web/pop-face-backend-api'
-import type { EnrollmentCapture } from '../lib/oxide-web/face-enrollment-contract'
+} from '../lib/oxide-web/face-api-client'
+import type { EnrollmentReceipt } from '../schemas/face-api'
+import type { EnrollmentCapture } from '../schemas/face-enrollment'
 import { ENROLLMENT_NONCE, enrollmentChallengeToken } from './fixtures/enrollment'
 
 const SUB = '0x123abc'

@@ -1,4 +1,4 @@
-import { isCanonicalSubject } from './oxide-web/face-enrollment-contract'
+import { isCanonicalSubject } from '../schemas/face-enrollment'
 import { logIndexerRegionFallback } from './flow-logging'
 import type { WalletRegion } from "../../config/environment";
 import type { PoseGuardCapture } from "./poseguard/types";

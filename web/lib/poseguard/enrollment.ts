@@ -7,7 +7,9 @@ import {
 } from "../../../config/environment";
 import { abortable, onAbort, pause } from "../async";
 import { currentProtocolEnvironment } from "../environment";
-import { EnrollmentCaptureSchema, validateEnrollmentCapture } from "../oxide-web/face-enrollment-contract";
+import type { EnrollmentReceipt } from "../../schemas/face-api";
+import { EnrollmentCapture } from "../../schemas/face-enrollment";
+import { validateEnrollmentCapture } from "../face-enrollment";
 import { logPoseGuardEvent, logPoseGuardStep } from "../flow-logging";
 import {
   assertEnrollmentChallengeLive,
@@ -19,9 +21,8 @@ import { INITIAL_CAPTURE_STATE, type CaptureState } from "../selfie-capture";
 import {
   PoPFaceApiClient,
   SignupServiceError,
-  type EnrollmentReceipt,
   type EnrollmentResult,
-} from "../oxide-web/pop-face-backend-api";
+} from "../oxide-web/face-api-client";
 import { WalletOpenError } from "../wallet-errors";
 import type { WalletKit } from "../walletkit";
 import { collectPoseGuardImages, preparePoseGuardCamera } from "./capture";
@@ -388,7 +389,7 @@ async function captureAttestedEnrollment(
     }
     diagnostics?.accepted();
     if (!images) throw new Error("WalletKit finished before collecting the PoseGuard captures.");
-    const capture = EnrollmentCaptureSchema.parse({
+    const capture = EnrollmentCapture.parse({
       fields: result.enrollment.fields,
       attestation_header: result.enrollment.attestationHeader,
     });

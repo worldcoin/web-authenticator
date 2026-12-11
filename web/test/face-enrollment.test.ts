@@ -1,11 +1,12 @@
 import { expect, test } from "bun:test";
-import { EnrollmentCaptureSchema, validateEnrollmentCapture } from "../lib/oxide-web/face-enrollment-contract";
+import { EnrollmentCapture } from "../schemas/face-enrollment";
+import { validateEnrollmentCapture } from "../lib/face-enrollment";
 import { CAPTURE_ID, enrollmentCapture } from "./fixtures/enrollment";
 
 test("v2 capture validation preserves the attested bytes, including old captures for authorized retries", () => {
   const capture = enrollmentCapture();
   const before = JSON.stringify(capture);
-  const parsed = EnrollmentCaptureSchema.parse(capture);
+  const parsed = EnrollmentCapture.parse(capture);
   expect(parsed).toEqual(capture);
   expect(validateEnrollmentCapture(parsed)).toEqual({ sub: "0x1f", captureId: CAPTURE_ID });
   expect(JSON.stringify(capture)).toBe(before);
@@ -17,7 +18,7 @@ test("capture parsing rejects malformed field shapes before invariant validation
     null, [], {}, { ...capture, fields: null }, { ...capture, attestation_header: 42 },
     ...[null, {}, { name: 42, value: "value" }, { name: "sub", value: 42 }, { name: "sub", value: "" }]
       .map(field => ({ ...capture, fields: [field, ...capture.fields.slice(1)] })),
-  ]) expect(EnrollmentCaptureSchema.safeParse(value).success).toBe(false);
+  ]) expect(EnrollmentCapture.safeParse(value).success).toBe(false);
 });
 
 test("capture validation rejects omitted, unknown, duplicate and oversized fields", () => {
@@ -28,7 +29,7 @@ test("capture validation rejects omitted, unknown, duplicate and oversized field
     [...capture.fields.slice(1), capture.fields[1]],
     capture.fields.map(field => field.name === "pcp_version" ? { ...field, value: "é".repeat(4097) } : field),
   ]) {
-    expect(() => validateEnrollmentCapture(EnrollmentCaptureSchema.parse({ ...capture, fields }))).toThrow();
+    expect(() => validateEnrollmentCapture(EnrollmentCapture.parse({ ...capture, fields }))).toThrow();
   }
 });
 
@@ -42,9 +43,9 @@ test("capture validation rejects noncanonical signed values rather than normaliz
     ["face_embedding_shares_1", "not base64"],
   ]) {
     const fields = capture.fields.map(field => field.name === name ? { name, value } : field);
-    expect(() => validateEnrollmentCapture(EnrollmentCaptureSchema.parse({ ...capture, fields }))).toThrow();
+    expect(() => validateEnrollmentCapture(EnrollmentCapture.parse({ ...capture, fields }))).toThrow();
   }
   for (const attestation_header of ["", " Zg==", "Zh==", btoa("a".repeat(12_001))]) {
-    expect(EnrollmentCaptureSchema.safeParse({ ...capture, attestation_header }).success).toBe(false);
+    expect(EnrollmentCapture.safeParse({ ...capture, attestation_header }).success).toBe(false);
   }
 });
