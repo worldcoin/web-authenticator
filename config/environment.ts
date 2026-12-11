@@ -20,6 +20,8 @@ export interface EnvironmentConfig {
   readonly signupServiceOrigin: string;
   /** Public proof-verification origin that issues signed web enrollment challenges. */
   readonly webChallengeOrigin: string | null;
+  /** App backend's PostHog fuzzy batch endpoint. */
+  readonly posthogBatchUrl: string;
   /** Origins the page may connect to besides 'self'; becomes CSP `connect-src`. */
   readonly connectSrc: readonly string[];
   /** Attested selfie-enrollment TEE policy, or null while extraction is off for this environment. */
@@ -61,6 +63,7 @@ export const ENVIRONMENTS: Readonly<Record<ProtocolEnvironment, EnvironmentConfi
     rpRegistry: "0x37d2462fE7B4a07987263AAd062C6593C4f567b9",
     signupServiceOrigin: "https://app.stage.face.worldcoin.org",
     webChallengeOrigin: "https://world-id-proof-verification-web.stage.orb.worldcoin.org",
+    posthogBatchUrl: "https://app-backend.worldcoin.dev/public/v1/posthog/fuzzy-capture/batch",
     connectSrc: Object.freeze([
       "https://gateway.id-infra.worldcoin.dev",
       ...WALLET_REGIONS.map(region => indexerOrigin("staging", region)),
@@ -81,6 +84,7 @@ export const ENVIRONMENTS: Readonly<Record<ProtocolEnvironment, EnvironmentConfi
     rpRegistry: "0xD9A213A92Bca460D56cDbBF4d775b48fB5925BbC",
     signupServiceOrigin: "https://app.face.worldcoin.org",
     webChallengeOrigin: null,
+    posthogBatchUrl: "https://app-backend.toolsforhumanity.com/public/v1/posthog/fuzzy-capture/batch",
     connectSrc: Object.freeze([
       "https://gateway.id-infra.world.org",
       ...WALLET_REGIONS.map(region => indexerOrigin("production", region)),
@@ -103,7 +107,7 @@ export function connectSources(environment: ProtocolEnvironment): readonly strin
   const endpoint = config.selfieEnrollment ? new URL(config.selfieEnrollment.endpoint) : undefined;
   const tee = endpoint ? [`${endpoint.protocol}//${endpoint.host}`] : [];
   const challenge = config.webChallengeOrigin ? [config.webChallengeOrigin] : [];
-  return [...SHARED_CONNECT_SRC, ...config.connectSrc, config.signupServiceOrigin, ...tee, ...challenge];
+  return [...SHARED_CONNECT_SRC, ...config.connectSrc, config.signupServiceOrigin, config.posthogBatchUrl, ...tee, ...challenge];
 }
 
 export function parseAppEnvironment(value: unknown): ProtocolEnvironment {

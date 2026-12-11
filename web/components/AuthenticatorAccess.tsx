@@ -7,7 +7,7 @@ import type { CredentialMetadata, WalletKit } from "../lib/walletkit";
 import { AccessOptions } from "./AccessOptions";
 import { CredentialsPanel } from "./CredentialsPanel";
 
-const SelfieCheck = lazy(() => import("./SelfieCheck"));
+const PresenceCheck = lazy(() => import("./PresenceCheck"));
 
 export function AuthenticatorAccess({ onOpen, onSignedIn }: {
   onOpen: (signal: AbortSignal, progress: (message: string) => void, mode?: WalletOpenMode) => Promise<WalletKit>;
@@ -93,7 +93,7 @@ export function AuthenticatorAccess({ onOpen, onSignedIn }: {
   };
 
   if (enrolling && enrollment) return <Suspense fallback={<p className="sr-only" role="status">Opening Proof of Presence…</p>}>
-    <SelfieCheck onClose={leaveSelfieCheck} backLabel="Back to authenticator" enroll={enrollment.enroll} onReturn={leaveSelfieCheck} />
+    <PresenceCheck onClose={leaveSelfieCheck} backLabel="Back to authenticator" enroll={enrollment.enroll} onReturn={leaveSelfieCheck} />
   </Suspense>;
 
   return <article className="flex min-h-full flex-col p-6 text-foreground-primary min-[600px]:p-10">

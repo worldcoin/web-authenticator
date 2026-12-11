@@ -8,7 +8,7 @@ const environments = Object.keys(ENVIRONMENTS) as ProtocolEnvironment[];
 function urls(environment: ProtocolEnvironment): string[] {
   const config = ENVIRONMENTS[environment];
   return [
-    config.appOrigin, config.signupServiceOrigin, ...config.connectSrc,
+    config.appOrigin, config.signupServiceOrigin, config.posthogBatchUrl, ...config.connectSrc,
     ...(config.selfieEnrollment ? [config.selfieEnrollment.endpoint] : []),
     ...(config.webChallengeOrigin ? [config.webChallengeOrigin] : []),
   ];
@@ -63,6 +63,10 @@ test("each environment's CSP allows exactly its own services", () => {
     }
     const otherChallengeOrigin = ENVIRONMENTS[other].webChallengeOrigin;
     if (otherChallengeOrigin) expect(connectSrc).not.toContain(otherChallengeOrigin);
+    const batchUrl = ENVIRONMENTS[environment].posthogBatchUrl;
+    expect(new URL(batchUrl).pathname).toBe("/public/v1/posthog/fuzzy-capture/batch");
+    expect(connectSrc).toContain(batchUrl);
+    expect(connectSrc).not.toContain(ENVIRONMENTS[other].posthogBatchUrl);
   }
 });
 

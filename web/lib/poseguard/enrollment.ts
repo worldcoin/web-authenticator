@@ -37,7 +37,7 @@ const TEE_CAPTURE_TIMEOUT_MS = 180_000;
 
 type PoseGuardCamera = Awaited<ReturnType<typeof preparePoseGuardCamera>>;
 
-/** The enclave, proof challenge service, and issuer used for Selfie Check enrollment. */
+/** The enclave, proof challenge service, and issuer used for Proof of Presence enrollment. */
 export type SelfieIssuer = {
   policy: SelfieEnrollmentPolicy;
   endpoint: string;
@@ -47,13 +47,19 @@ export type SelfieIssuer = {
 
 export type PoseGuardOutcome = EnrollmentResult["state"] | "pending";
 
+export class PoseGuardRejectedError extends Error {
+  constructor(readonly reason: "quality_rejected" | "challenge_rejected" | "poseguard_rejected", message: string) {
+    super(message);
+  }
+}
+
 export type RunPoseGuard = (
   video: HTMLVideoElement,
   signal: AbortSignal,
   update: (state: CaptureState) => void,
 ) => Promise<PoseGuardOutcome>;
 
-/** The environment's Selfie Check issuer, or undefined where none is configured. */
+/** The environment's Proof of Presence issuer, or undefined where none is configured. */
 export function selfieIssuer(
   environment: ProtocolEnvironment = currentProtocolEnvironment(),
 ): SelfieIssuer | undefined {
@@ -72,7 +78,7 @@ export function selfieIssuer(
   };
 }
 
-/** A Selfie Check enrollment, run once per capture attempt. */
+/** A Proof of Presence enrollment, run once per capture attempt. */
 export type PoseGuardEnrollment = RunPoseGuard & {
   /**
    * Whether the issuer may have accepted a capture whose credential is not stored yet. Only this
@@ -141,9 +147,9 @@ export function holdingBusy(
 }
 
 /**
- * Enrolls a Selfie Check into `wallet`, whose account must already be registered. The returned run
- * can be called again: it resumes a submitted capture that has no result yet, and captures anew
- * once the issuer has failed one. `walletSignal` ends the enrollment with the wallet's session.
+ * Enrolls a Proof of Presence credential into `wallet`, whose account must already be registered.
+ * The returned run resumes a submitted capture that has no result yet and captures anew once
+ * the issuer has failed one. `walletSignal` ends the enrollment with the wallet's session.
  */
 export function createPoseGuardEnrollment(
   wallet: WalletKit,
@@ -442,17 +448,18 @@ function indexerSyncPending(error: unknown): "invalid_leaf_index" | "locked" | u
   if (/"code"\s*:\s*"locked"/.test(body) && /"message"\s*:\s*"Insertion is still pending\."/.test(body)) return "locked";
 }
 
-function teeRejection(result: SelfieCaptureFailure): Error {
+function teeRejection(result: SelfieCaptureFailure): PoseGuardRejectedError {
   if (result.reason === "challenge") {
     const step = result.index + 2;
     logPoseGuardEvent("poseguard_rejected", { step, reason: result.challengeReason });
-    return new Error(`Capture rejected at step ${step}. Try again.`);
+    const reason = result.challengeReason === "quality_rejected" ? "quality_rejected" : "challenge_rejected";
+    return new PoseGuardRejectedError(reason, `Capture rejected at step ${step}. Try again.`);
   }
   logPoseGuardEvent("poseguard_rejected", { reason: result.reason });
   if (result.reason === "quality_rejected") {
-    return new Error("Center frame failed the quality check. Keep your face in view and try again.");
+    return new PoseGuardRejectedError("quality_rejected", "Center frame failed the quality check. Keep your face in view and try again.");
   }
-  return new Error("PoseGuard rejected the captures. Try again.");
+  return new PoseGuardRejectedError("poseguard_rejected", "PoseGuard rejected the captures. Try again.");
 }
 
 function clearImages(images: PoseGuardImages) {

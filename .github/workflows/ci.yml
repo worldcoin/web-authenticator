@@ -65,7 +65,7 @@ jobs:
               run: bunx playwright install --with-deps ${{ matrix.browser }}
 
             - name: Browser regression tests
-              run: bunx playwright test -c tests/e2e/playwright.config.ts --project=desktop-${{ matrix.browser }}
+              run: bunx playwright test -c tests/integration/playwright.config.ts --project=desktop-${{ matrix.browser }}
 
             - name: Build and test production environment configuration
               env:
@@ -73,7 +73,7 @@ jobs:
                   AUTHENTICATOR_TEST_ENVIRONMENT: production
               run: |
                   bun run build
-                  bunx playwright test -c tests/e2e/playwright.config.ts deployment.browser.spec.ts --project=desktop-${{ matrix.browser }}
+                  bunx playwright test -c tests/integration/playwright.config.ts deployment.browser.spec.ts --project=desktop-${{ matrix.browser }}
 
             - name: Validate production Cloudflare bundle
               if: runner.os == 'Linux'

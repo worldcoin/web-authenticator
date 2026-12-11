@@ -39,6 +39,10 @@ function rejectNonProductModulesFromBrowser(): Plugin {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, appRoot, "VITE_");
   const environment = parseAppEnvironment(env.VITE_APP_ENV ?? "staging");
+  const posthogToken = env.VITE_POSTHOG_PROJECT_TOKEN?.trim();
+  if (posthogToken && !/^phc_[a-zA-Z0-9]+$/.test(posthogToken)) {
+    throw new Error("VITE_POSTHOG_PROJECT_TOKEN must be a publishable PostHog project token.");
+  }
   const { appOrigin, signupServiceOrigin, webChallengeOrigin } = ENVIRONMENTS[environment];
   return {
     root: appRoot,

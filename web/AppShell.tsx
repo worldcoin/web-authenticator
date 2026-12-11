@@ -6,6 +6,10 @@ import type { ConsentChoice, ConsentClient, ConsentState } from "./lib/consent";
 
 /** Hides shared chrome while the full-screen camera is open. */
 export const CaptureScreenContext = createContext<(active: boolean) => void>(() => {});
+export const AnalyticsConsentContext = createContext<{
+  enabled: boolean;
+  client: ConsentClient;
+} | null>(null);
 
 /** The request flow can reserve the full card for proof progress and completion. */
 export const RequestControlsContext = createContext<(hidden: boolean) => void>(() => {});
@@ -22,9 +26,18 @@ export function AppShell({ consent }: { consent: ConsentClient }) {
 
   useEffect(() => {
     let active = true;
-    // Unreadable storage shows the choice again rather than assuming one.
-    consent.read().then(state => { if (active) setConsentState(state); }, () => { if (active) setConsentState("unset"); });
-    return () => { active = false; };
+
+    async function refreshConsent() {
+      const choice = await consent.read().catch(() => "unset" as const);
+      if (active) setConsentState(choice);
+    }
+
+    window.addEventListener("storage", refreshConsent);
+    void refreshConsent();
+    return () => {
+      active = false;
+      window.removeEventListener("storage", refreshConsent);
+    };
   }, [consent]);
 
   const chooseConsent = async (choice: ConsentChoice) => {
@@ -52,7 +65,13 @@ export function AppShell({ consent }: { consent: ConsentClient }) {
   return <AppLayout onCookieSettings={onCookieSettings} hideControls={requestControlsHidden || captureActive}>
     {consentState !== null && consentScreen && <ConsentScreen busy={consentBusy} error={consentError} onChoose={choice => void chooseConsent(choice)} />}
     <div className="contents" hidden={consentState === null || consentScreen}>
-      <RequestControlsContext value={setRequestControlsHidden}><CaptureScreenContext value={setCaptureActive}><Outlet /></CaptureScreenContext></RequestControlsContext>
+      <RequestControlsContext value={setRequestControlsHidden}>
+        <CaptureScreenContext value={setCaptureActive}>
+          <AnalyticsConsentContext value={{ enabled: consentState === "granted" && !consentScreen, client: consent }}>
+            <Outlet />
+          </AnalyticsConsentContext>
+        </CaptureScreenContext>
+      </RequestControlsContext>
     </div>
   </AppLayout>;
 }
