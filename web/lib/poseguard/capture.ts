@@ -201,12 +201,16 @@ export async function collectPoseGuardImages(
               const step = phase.poseStep.index;
               // The step completes on the frame that held; its PNG encodes while the next target shows.
               const png = frame.png(active).then(bytes => {
-                if (observer && pose) {
+                if (!observer || !pose) return bytes;
+                try {
                   observer.captured({
                     step, target: issuedTarget && { pitch: issuedTarget.targetPitch, yaw: issuedTarget.targetYaw },
                     pose, png: bytes, size: dimensions.png, heldMs: Math.round(heldMs), durationMs,
                     encodeMs: Math.round(performance.now() - heldAt),
                   });
+                } catch (error) {
+                  bytes.fill(0);
+                  throw error;
                 }
                 return bytes;
               });

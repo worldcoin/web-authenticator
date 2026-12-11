@@ -135,6 +135,21 @@ test.each([
   expect(camera.encoded).toEqual([2, 5, 8, 11].filter(marker => marker <= failed));
 });
 
+test("zeroes the PNG when the capture observer throws", async () => {
+  const encodes = manualEncodes();
+  const camera = cameraFrames(-17, encodes.encode);
+  const failure = new Error("Diagnostics failed");
+  const capture = collectPoseGuardImages(prompt, new AbortController().signal, camera.readFrame, () => {}, {
+    started() {},
+    gated() {},
+    captured() { throw failure; },
+  });
+  await until(() => encodes.started.includes(2));
+  const central = encodes.finish(2);
+  await expect(capture).rejects.toBe(failure);
+  expect(zeroed(central)).toBe(true);
+});
+
 test("zeroes the encoded PNGs when the capture is aborted while an encode is pending", async () => {
   const encodes = manualEncodes();
   const camera = cameraFrames(-17, encodes.encode);
