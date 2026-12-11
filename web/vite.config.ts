@@ -62,7 +62,7 @@ export default defineConfig(({ mode }) => {
       port: 4173,
       strictPort: true,
       fs: { allow: [repositoryRoot], deny: [".env", ".env.*", "*.{crt,pem}", "**/.git/**"] },
-      // In dev, `selfieIssuer` uses same-origin paths and the proxies present the allowed app origin.
+      // In dev, `presenceIssuer` uses same-origin paths and the proxies present the allowed app origin.
       proxy: {
         "/api/v2/identity": { target: signupServiceOrigin, changeOrigin: true, headers: { origin: appOrigin } },
         ...(webChallengeOrigin && {

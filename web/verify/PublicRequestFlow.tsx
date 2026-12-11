@@ -12,11 +12,11 @@ import { abortable, onAbort } from "../lib/async";
 import { captureAnalyticsEvent, type AnalyticsSession } from "../lib/analytics-transport";
 import type { AnalyticsEventName, AnalyticsEventProperties } from "../lib/analytics-events";
 import type { ConsentClient } from "../lib/consent";
-import { createPoseGuardEnrollment, holdingBusy, PoseGuardRejectedError, selfieIssuer, type RunPoseGuard } from "../lib/poseguard/enrollment";
+import { createPresenceEnrollment, holdingBusy, PoseGuardRejectedError, presenceIssuer, type RunPresenceEnrollment } from "../lib/poseguard/enrollment";
 import { ProofReplayedError, proveAndDeliver } from "../lib/prove";
 import { captureFrame, requestFrame } from "../components/styles";
 
-const PresenceCheck = lazy(() => import("../components/PresenceCheck"));
+const ProofOfPresence = lazy(() => import("../components/ProofOfPresence"));
 // Shown once a credential is in the wallet, while the proof is created and sent.
 const PROVING = { title: "Credential received", hint: "Generating proof" };
 const APP_NOT_NOTIFIED = "The requesting app could not be notified. Return there to start again.";
@@ -24,7 +24,7 @@ const APP_NOT_NOTIFIED = "The requesting app could not be notified. Return there
 type CredentialSource = AnalyticsEventProperties<"proof_of_presence_shared">["credential_source"];
 type Flow =
   | { stage: "intro" | "proving" | "all-set" | "cancelled" | "expired" | "replayed" | "unavailable" | "handed-off" }
-  | { stage: "capture"; enroll: RunPoseGuard }
+  | { stage: "capture"; enroll: RunPresenceEnrollment }
   | { stage: "error"; detail: string };
 
 /**
@@ -161,12 +161,12 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
         } finally { release(); }
         return;
       }
-      const issuer = selfieIssuer();
-      if (!issuer || !credentials.canEnrollSelfie) {
+      const issuer = presenceIssuer();
+      if (!issuer || !credentials.canEnrollPresence) {
         void decline(incoming, "unavailable");
         return;
       }
-      const enroll = createPoseGuardEnrollment(ready.wallet, issuer, controller.signal);
+      const enroll = createPresenceEnrollment(ready.wallet, issuer, controller.signal);
       const rp = { rp_id: incoming.proof.rp_id };
       // A tab that opens later is refused while a capture, issuance or proof runs here, and
       // while a submitted capture is unresolved: only this tab can recover its credential.
@@ -228,7 +228,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
     {flow.stage === "capture" && <CaptureScreenContext value={setRequestCaptureActive}>
       <Suspense fallback={<p className="sr-only" role="status">Opening Proof of Presence…</p>}>
         <div data-request-destination className={captureFrame} data-testid="request-frame">
-          <PresenceCheck fromRequest onClose={cancel} backLabel="Cancel check" enroll={flow.enroll} endAction={endAction} />
+          <ProofOfPresence fromRequest onClose={cancel} backLabel="Cancel check" enroll={flow.enroll} endAction={endAction} />
         </div>
       </Suspense>
     </CaptureScreenContext>}

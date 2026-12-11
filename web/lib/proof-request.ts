@@ -185,22 +185,22 @@ export function credentialAvailability(request: ProofRequest, records: Credentia
 			? evaluate(request.constraints, available)
 			: items.every(item => available.get(item.identifier) === true)
 	const satisfied = satisfies(matches)
-	const withSelfie = new Map(items.map(item => [item.identifier, item.available || item.issuer_schema_id === 11]))
+	const withPresence = new Map(items.map(item => [item.identifier, item.available || item.issuer_schema_id === 11]))
 	// Possibility is not a choice: an OR branch must not silently select selfie enrollment.
 	const withoutSchema = (schema: number) =>
 		satisfies(new Map(items.map(item => [item.identifier, item.issuer_schema_id !== schema])))
-	const requiresSelfie = !withoutSchema(11)
+	const requiresPresence = !withoutSchema(11)
 	const requiresOrb = !withoutSchema(1)
 	// An existing credential outside the RP's date bounds cannot be fixed by our demo issuer.
-	const canEnrollSelfie =
+	const canEnrollPresence =
 		!satisfied &&
 		!records.some(record => record.issuerSchemaId === BigInt(11) && !record.isExpired) &&
-		satisfies(withSelfie)
+		satisfies(withPresence)
 	return {
 		items,
 		satisfied,
 		requiresOrb,
-		canEnrollSelfie,
-		needsSelfieEnrollment: canEnrollSelfie && requiresSelfie,
+		canEnrollPresence,
+		needsPresenceEnrollment: canEnrollPresence && requiresPresence,
 	}
 }

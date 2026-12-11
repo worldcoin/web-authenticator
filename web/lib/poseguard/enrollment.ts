@@ -38,14 +38,14 @@ const TEE_CAPTURE_TIMEOUT_MS = 180_000;
 type PoseGuardCamera = Awaited<ReturnType<typeof preparePoseGuardCamera>>;
 
 /** The enclave, proof challenge service, and issuer used for Proof of Presence enrollment. */
-export type SelfieIssuer = {
+export type PresenceIssuer = {
   policy: SelfieEnrollmentPolicy;
   endpoint: string;
   audience: string;
   challenge: WebChallengeService;
 };
 
-export type PoseGuardOutcome = EnrollmentResult["state"] | "pending";
+export type PresenceEnrollmentOutcome = EnrollmentResult["state"] | "pending";
 
 export class PoseGuardRejectedError extends Error {
   constructor(readonly reason: "quality_rejected" | "challenge_rejected" | "poseguard_rejected", message: string) {
@@ -53,16 +53,16 @@ export class PoseGuardRejectedError extends Error {
   }
 }
 
-export type RunPoseGuard = (
+export type RunPresenceEnrollment = (
   video: HTMLVideoElement,
   signal: AbortSignal,
   update: (state: CaptureState) => void,
-) => Promise<PoseGuardOutcome>;
+) => Promise<PresenceEnrollmentOutcome>;
 
 /** The environment's Proof of Presence issuer, or undefined where none is configured. */
-export function selfieIssuer(
+export function presenceIssuer(
   environment: ProtocolEnvironment = currentProtocolEnvironment(),
-): SelfieIssuer | undefined {
+): PresenceIssuer | undefined {
   const { signupServiceOrigin, webChallengeOrigin, selfieEnrollment: policy } = ENVIRONMENTS[environment];
   if (!policy || !webChallengeOrigin) return undefined;
   // The dev server proxies both paths. The signed audience and challenge issuer stay upstream.
@@ -79,7 +79,7 @@ export function selfieIssuer(
 }
 
 /** A Proof of Presence enrollment, run once per capture attempt. */
-export type PoseGuardEnrollment = RunPoseGuard & {
+export type PresenceEnrollment = RunPresenceEnrollment & {
   /**
    * Whether the issuer may have accepted a capture whose credential is not stored yet. Only this
    * enrollment holds what recovers it, so the wallet must not move to another tab meanwhile.
@@ -98,14 +98,14 @@ const UNRESOLVED_CHECK_MS = 5_000;
  * attempt while a submitted capture is unresolved, for at most UNRESOLVED_HOLD_MS unattended.
  */
 export function holdingBusy(
-  enroll: PoseGuardEnrollment,
+  enroll: PresenceEnrollment,
   holdBusy: () => Promise<() => void>,
   finish: (signal: AbortSignal, update: (state: CaptureState) => void) => Promise<void>,
   /** The wallet session; ending it ends the hold. */
   walletSignal: AbortSignal,
   unresolvedHoldMs = UNRESOLVED_HOLD_MS,
   checkMs = UNRESOLVED_CHECK_MS,
-): RunPoseGuard {
+): RunPresenceEnrollment {
   let release: (() => void) | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
   let check: ReturnType<typeof setInterval> | undefined;
@@ -151,20 +151,20 @@ export function holdingBusy(
  * The returned run resumes a submitted capture that has no result yet and captures anew once
  * the issuer has failed one. `walletSignal` ends the enrollment with the wallet's session.
  */
-export function createPoseGuardEnrollment(
+export function createPresenceEnrollment(
   wallet: WalletKit,
-  issuer: SelfieIssuer,
+  issuer: PresenceIssuer,
   walletSignal: AbortSignal,
   prepareCamera = preparePoseGuardCamera,
   indexerSyncDelays = INDEXER_SYNC_DELAYS_MS,
-): PoseGuardEnrollment {
+): PresenceEnrollment {
   let submitted: { receipt: EnrollmentReceipt; factor: string } | undefined;
   // The issuer's final answer for `submitted`: it issues nothing for a duplicate face.
   let duplicate = false;
   let saved = false;
   let savePromise: Promise<void> | undefined;
   let inFlight = false;
-  const run: RunPoseGuard = async (video, viewSignal, update) => {
+  const run: RunPresenceEnrollment = async (video, viewSignal, update) => {
     if (inFlight) throw new Error("A PoseGuard attempt is already running.");
     inFlight = true;
     const signal = AbortSignal.any([viewSignal, walletSignal]);
@@ -259,7 +259,7 @@ export function createPoseGuardEnrollment(
 
 async function capturePoseGuard(
   wallet: WalletKit,
-  issuer: SelfieIssuer,
+  issuer: PresenceIssuer,
   video: HTMLVideoElement,
   signal: AbortSignal,
   update: (state: CaptureState) => void,

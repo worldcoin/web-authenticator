@@ -1,6 +1,6 @@
 import { expect, test, type BrowserContext, type Page } from "@playwright/test";
 import { installCamera } from "../fixtures/camera";
-import { installFixturePasskey, openSelfieRequest } from "../fixtures/request";
+import { installFixturePasskey, openPresenceRequest } from "../fixtures/request";
 
 // Two tabs share one origin's vault through the real WalletKit worker and WASM. Only the passkey
 // provider and network services are fixtures: the indexer reports the account as registered.
@@ -44,7 +44,7 @@ if (!("bun" in process.versions)) {
 
       const second = await tab(context);
       await installCamera(second);
-      await openSelfieRequest(second);
+      await openPresenceRequest(second);
       await expect(second.getByRole("region", { name: "Presence Check capture" })).toBeVisible({ timeout: 60_000 });
       await expect(first.getByText("Continued in another tab.")).toBeVisible();
     });
@@ -53,13 +53,13 @@ if (!("bun" in process.versions)) {
       await routeServices(context);
       const first = await tab(context);
       await installCamera(first);
-      await openSelfieRequest(first);
+      await openPresenceRequest(first);
       const capture = first.getByRole("region", { name: "Presence Check capture" });
       await expect(capture).toBeVisible({ timeout: 60_000 });
 
       for (const path of ["/authenticator", "/verify"] as const) {
         const second = await tab(context);
-        if (path === "/verify") await openSelfieRequest(second);
+        if (path === "/verify") await openPresenceRequest(second);
         else {
           await second.goto(path);
           await second.getByRole("button", { name: "Sign in with passkey" }).click();

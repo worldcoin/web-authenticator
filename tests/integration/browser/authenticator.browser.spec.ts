@@ -1,7 +1,7 @@
 import { expect, test } from "@playwright/test";
 import axe from "axe-core";
 import { installCamera } from "../fixtures/camera";
-import { signedRequest, encryptedRequest, openSelfieRequest, installRequestWallet, routeRpRegistry } from "../fixtures/request";
+import { signedRequest, encryptedRequest, openPresenceRequest, installRequestWallet, routeRpRegistry } from "../fixtures/request";
 
 if (!("bun" in process.versions)) {
   test.beforeEach(async ({ page }, info) => {
@@ -254,7 +254,7 @@ if (!("bun" in process.versions)) {
       await route.fulfill({ status: 503, body: "test dependency unavailable", headers: { "access-control-allow-origin": "*" } });
     });
     await installCamera(page);
-    await openSelfieRequest(page, "", "http://localhost:4194");
+    await openPresenceRequest(page, "", "http://localhost:4194");
     await expect(page.getByRole("heading", { name: "Something went wrong" })).toBeVisible({ timeout: 90_000 });
     expect(await ceremonies()).toEqual({ create: 1, get: scenario.omitCreationResults ? 1 : 0 });
     expect(storageOpened).toBe(1);
