@@ -15,10 +15,16 @@ import type { PoseGuardImages } from "./types";
 // A new account's leaf reaches the indexer's tree after its database row; about 47 s in total.
 const INDEXER_SYNC_DELAYS_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 8_000, 8_000, 8_000, 8_000];
 
-/** Where a Selfie Check is enrolled: the attested enclave and the service that issues the credential. */
+/** The attested enclave and the service that issues Proof of Presence credentials. */
 export type PresenceIssuer = { policy: SelfieEnrollmentPolicy; endpoint: string };
 
 export type PresenceEnrollmentOutcome = EnrollmentResult["state"] | "pending";
+
+export class PoseGuardRejectedError extends Error {
+  constructor(readonly reason: "quality_rejected" | "challenge_rejected" | "poseguard_rejected", message: string) {
+    super(message);
+  }
+}
 
 export type RunPresenceEnrollment = (
   video: HTMLVideoElement,
@@ -26,7 +32,7 @@ export type RunPresenceEnrollment = (
   update: (state: CaptureState) => void,
 ) => Promise<PresenceEnrollmentOutcome>;
 
-/** The environment's Selfie Check issuer, or undefined where none is configured. */
+/** The environment's Proof of Presence issuer, or undefined where none is configured. */
 export function presenceIssuer(environment: ProtocolEnvironment = currentProtocolEnvironment()): PresenceIssuer | undefined {
   const { signupServiceOrigin, selfieEnrollment: policy } = ENVIRONMENTS[environment];
   // The dev server proxies this path to signup-service; see `server.proxy` in web/vite.config.ts.
@@ -34,7 +40,7 @@ export function presenceIssuer(environment: ProtocolEnvironment = currentProtoco
   return policy ? { policy, endpoint: new URL("/api/v2/identity", origin).href } : undefined;
 }
 
-/** A Selfie Check enrollment, run once per capture attempt. */
+/** A Proof of Presence enrollment, run once per capture attempt. */
 export type PresenceEnrollment = RunPresenceEnrollment & {
   /**
    * Whether the issuer may have accepted a capture whose credential is not stored yet. Only this
@@ -92,9 +98,9 @@ export function holdingBusy(
 }
 
 /**
- * Enrolls a Selfie Check into `wallet`, whose account must already be registered. The returned run
- * can be called again: it resumes a submitted capture that has no result yet, and captures anew
- * once the issuer has failed one. `walletSignal` ends the enrollment with the wallet's session.
+ * Enrolls a Proof of Presence credential into `wallet`, whose account must already be registered.
+ * The returned run resumes a submitted capture that has no result yet and captures anew once
+ * the issuer has failed one. `walletSignal` ends the enrollment with the wallet's session.
  */
 export function createPresenceEnrollment(
   wallet: WalletKit,
@@ -311,17 +317,18 @@ function indexerSyncPending(error: unknown): "invalid_leaf_index" | "locked" | u
   if (/"code"\s*:\s*"locked"/.test(body) && /"message"\s*:\s*"Insertion is still pending\."/.test(body)) return "locked";
 }
 
-function teeRejection(result: SelfieCaptureFailure): Error {
+function teeRejection(result: SelfieCaptureFailure): PoseGuardRejectedError {
   if (result.reason === "challenge") {
     const step = result.index + 2;
     logPoseGuardEvent("poseguard_rejected", { step, reason: result.challengeReason });
-    return new Error(`Capture rejected at step ${step}. Try again.`);
+    const reason = result.challengeReason === "quality_rejected" ? "quality_rejected" : "challenge_rejected";
+    return new PoseGuardRejectedError(reason, `Capture rejected at step ${step}. Try again.`);
   }
   logPoseGuardEvent("poseguard_rejected", { reason: result.reason });
   if (result.reason === "quality_rejected") {
-    return new Error("Center frame failed the quality check. Keep your face in view and try again.");
+    return new PoseGuardRejectedError("quality_rejected", "Center frame failed the quality check. Keep your face in view and try again.");
   }
-  return new Error("PoseGuard rejected the captures. Try again.");
+  return new PoseGuardRejectedError("poseguard_rejected", "PoseGuard rejected the captures. Try again.");
 }
 
 function clearImages(images: PoseGuardImages) {

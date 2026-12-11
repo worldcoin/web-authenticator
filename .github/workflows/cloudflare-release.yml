@@ -68,6 +68,7 @@ jobs:
       - run: bun run build
         env:
           VITE_APP_ENV: production
+          VITE_POSTHOG_PROJECT_TOKEN: ${{ vars.POSTHOG_PROJECT_TOKEN }}
       - name: Deploy the approved and tested commit
         run: bunx wrangler deploy --env production --tag "$RELEASE_COMMIT"
         env:

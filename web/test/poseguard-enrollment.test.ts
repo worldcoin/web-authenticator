@@ -363,10 +363,12 @@ test.each([
 });
 
 test.each([
-  { result: { status: "failed", reason: "quality_rejected" }, message: "Center frame failed the quality check." },
-  { result: { status: "failed", reason: "challenge", index: 0, challengeReason: "quality_rejected" }, message: "Capture rejected at step 2." },
-  { result: { status: "failed", reason: "challenge", index: 1, challengeReason: "quality_rejected" }, message: "Capture rejected at step 3." },
-] as const)("reports $message before authorizing submission", async ({ result, message }) => {
+  { result: { status: "failed", reason: "quality_rejected" }, message: "Center frame failed the quality check.", reason: "quality_rejected" },
+  { result: { status: "failed", reason: "challenge", index: 0, challengeReason: "quality_rejected" }, message: "Capture rejected at step 2.", reason: "quality_rejected" },
+  { result: { status: "failed", reason: "challenge", index: 1, challengeReason: "quality_rejected" }, message: "Capture rejected at step 3.", reason: "quality_rejected" },
+  { result: { status: "failed", reason: "challenge", index: 0, challengeReason: "pose_mismatch" }, message: "Capture rejected at step 2.", reason: "challenge_rejected" },
+  { result: { status: "failed", reason: "extraction_failed" }, message: "PoseGuard rejected the captures.", reason: "poseguard_rejected" },
+] as const)("reports $message before authorizing submission", async ({ result, message, reason }) => {
   const camera = cameraFrames();
   const signal = new AbortController().signal;
   const wallet = {
@@ -381,7 +383,9 @@ test.each([
     endpoint: "https://signup.test/api/v2/identity",
   }, signal, async (_video, signal) => ({ signal, close() {}, readFrame: camera.readFrame }));
 
-  await expect(run({} as HTMLVideoElement, signal, () => {})).rejects.toThrow(message);
+  const attempt = run({} as HTMLVideoElement, signal, () => {});
+  await expect(attempt).rejects.toThrow(message);
+  await expect(attempt).rejects.toMatchObject({ reason });
 });
 
 test("the busy hold outlives a pending attempt, ends after its cap, and ends with the wallet session", async () => {

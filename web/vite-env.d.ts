@@ -1,6 +1,7 @@
 /// <reference types="vite/client" />
 
 interface ImportMetaEnv {
+  readonly VITE_POSTHOG_PROJECT_TOKEN?: string;
   /** `EnvironmentConfig.poseGuardDiagnostics`, set at build time; unset outside Vite. */
   readonly POSEGUARD_DIAGNOSTICS?: boolean;
 }

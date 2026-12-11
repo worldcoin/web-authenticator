@@ -45,7 +45,7 @@ if (!("bun" in process.versions)) {
       const second = await tab(context);
       await installCamera(second);
       await openPresenceRequest(second);
-      await expect(second.getByRole("region", { name: "Selfie capture" })).toBeVisible({ timeout: 60_000 });
+      await expect(second.getByRole("region", { name: "Presence Check capture" })).toBeVisible({ timeout: 60_000 });
       await expect(first.getByText("Continued in another tab.")).toBeVisible();
     });
 
@@ -54,7 +54,7 @@ if (!("bun" in process.versions)) {
       const first = await tab(context);
       await installCamera(first);
       await openPresenceRequest(first);
-      const capture = first.getByRole("region", { name: "Selfie capture" });
+      const capture = first.getByRole("region", { name: "Presence Check capture" });
       await expect(capture).toBeVisible({ timeout: 60_000 });
 
       for (const path of ["/authenticator", "/verify"] as const) {

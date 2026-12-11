@@ -108,7 +108,7 @@ export default function ProofOfPresence({ onClose, backLabel, enroll, endAction,
   const pill = state.cameraReady && !processing && ["framing", "holding", "captured", "checking"].includes(state.phase);
 
   return <section data-request-camera={fromRequest || undefined} className="relative flex min-h-0 w-full flex-1 flex-col overflow-y-auto bg-surface-page pb-[max(20px,env(safe-area-inset-bottom))]"
-    data-camera-handoff={handoff} data-state={state.phase} data-camera-ready={state.cameraReady} aria-label="Selfie capture">
+    data-camera-handoff={handoff} data-state={state.phase} data-camera-ready={state.cameraReady} aria-label="Presence Check capture">
     <header className="relative z-10 flex shrink-0 [--close-inset:max(20px,env(safe-area-inset-top),env(safe-area-inset-left))] pt-(--close-inset) pl-(--close-inset)">
       <button className={iconButtonStyle("secondary40")} type="button" aria-label={backLabel} onClick={close}><Icon icon="xmark" className="size-5" /></button>
     </header>
