@@ -1,3 +1,13 @@
+import type { AnalyticsEventName } from './analytics-events'
+
+export function logAnalyticsFailure(
+	event: AnalyticsEventName,
+	reason: 'invalid_properties' | 'http_error' | 'timeout' | 'request_failed',
+	status?: number,
+) {
+	console.warn('analytics_capture_failed', { event, reason, ...(status === undefined ? {} : { status }) })
+}
+
 /** A capture that ended on the error screen. The message stays dev-only: dependency errors can contain secrets. */
 export function logCaptureFailure(error: unknown) {
 	const name = error instanceof Error ? error.name : 'unknown_error'

@@ -3,7 +3,7 @@ import { useState } from "react";
 import { AppShell } from "./AppShell";
 import { AuthenticatorAccess } from "./components/AuthenticatorAccess";
 import { consentClient, type ConsentClient } from "./lib/consent";
-import { defaultServices, VerifyPage, type Services } from "./VerifyPage";
+import { defaultServices, VerifyPage, type Services } from "./verify/VerifyPage";
 
 // Only /verify reads the request in the URL. It loads the request from the raw URL and removes
 // the bridge key `k` itself, so the router must not interpret the query: the default JSON codec
