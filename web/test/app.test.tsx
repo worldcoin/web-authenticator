@@ -14,7 +14,7 @@ import * as poseGuard from "../lib/poseguard/enrollment";
 
 beforeAll(() => GlobalRegistrator.register({ url: "http://localhost:4173/" }));
 /** A fake enrollment; `unresolved` is whether the issuer may hold a capture it has not issued yet. */
-const fakeEnrollment = (run: poseGuard.RunPoseGuard, unresolved = () => false): poseGuard.PoseGuardEnrollment =>
+const fakeEnrollment = (run: poseGuard.RunPresenceEnrollment, unresolved = () => false): poseGuard.PresenceEnrollment =>
   Object.assign(run, { hasUnresolvedSubmission: unresolved });
 // Most tests are about other flows: consent is already decided, so the consent screen never renders.
 const decidedConsent: ConsentClient = { read: async () => "denied", save: async choice => choice };
@@ -140,7 +140,7 @@ test.each([
   const { post, events, restore } = mockAnalyticsPost(503);
   const warn = spyOn(console, "warn").mockImplementation(() => {});
   const runCapture = mock(async () => { throw new DOMException("Access denied.", "NotAllowedError"); });
-  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(runCapture));
+  const enrollment = spyOn(poseGuard, "createPresenceEnrollment").mockReturnValue(fakeEnrollment(runCapture));
   let hidden = startsHidden;
   const previousHidden = Object.getOwnPropertyDescriptor(document, "hidden");
   Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
@@ -244,7 +244,7 @@ test.each(["granted", "denied"] as const)("Presence Check reports a single RP fu
   const consent: ConsentClient = { read: async () => choice, save: async choice => choice };
   let attempts = 0;
   f.calls.failDelivery = true;
-  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(async () => {
+  const enrollment = spyOn(poseGuard, "createPresenceEnrollment").mockReturnValue(fakeEnrollment(async () => {
     attempts++;
     if (attempts === 1) throw new poseGuard.PoseGuardRejectedError("quality_rejected", "Center frame failed the quality check.");
     if (attempts === 2) throw new poseGuard.PoseGuardRejectedError("challenge_rejected", "Capture rejected at step 2.");
@@ -321,11 +321,11 @@ test("a request the wallet cannot answer enrolls a Proof of Presence, then prove
     await deliver(...args);
     await delivery;
   };
-  const issuer = poseGuard.selfieIssuer("staging")!;
-  let update!: Parameters<poseGuard.RunPoseGuard>[2];
-  let finish!: (result: poseGuard.PoseGuardOutcome) => void;
-  const outcome = new Promise<poseGuard.PoseGuardOutcome>(resolve => { finish = resolve; });
-  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(async (_video, _signal, report) => {
+  const issuer = poseGuard.presenceIssuer("staging")!;
+  let update!: Parameters<poseGuard.RunPresenceEnrollment>[2];
+  let finish!: (result: poseGuard.PresenceEnrollmentOutcome) => void;
+  const outcome = new Promise<poseGuard.PresenceEnrollmentOutcome>(resolve => { finish = resolve; });
+  const enrollment = spyOn(poseGuard, "createPresenceEnrollment").mockReturnValue(fakeEnrollment(async (_video, _signal, report) => {
     update = report;
     update({ phase: "framing", title: "Look straight", hint: "", progress: 0, cameraReady: true, target: null, poseStep: { index: 1, total: 4 } });
     return outcome;
@@ -404,11 +404,16 @@ test("a request the wallet cannot answer enrolls a Proof of Presence, then prove
 });
 
 test("an environment issues Proof of Presence credentials only when its configuration names an issuer", () => {
-  expect(poseGuard.selfieIssuer("staging")).toEqual({
+  expect(poseGuard.presenceIssuer("staging")).toEqual({
     policy: ENVIRONMENTS.staging.selfieEnrollment!, endpoint: "https://app.stage.face.worldcoin.org/api/v2/identity",
+    audience: "https://app.stage.face.worldcoin.org",
+    challenge: {
+      issuer: "https://world-id-proof-verification-web.stage.orb.worldcoin.org",
+      endpoint: "https://world-id-proof-verification-web.stage.orb.worldcoin.org/api/v4/zkp/web-challenge/enrollment",
+    },
   });
   expect(ENVIRONMENTS.production.selfieEnrollment).toBeNull();
-  expect(poseGuard.selfieIssuer("production")).toBeUndefined();
+  expect(poseGuard.presenceIssuer("production")).toBeUndefined();
 });
 
 test.each(["saved", "replayed", "undelivered", "no issuer", "ineligible", "wallet failure"] as const)("a request answered without the camera: %s", async outcome => {
@@ -425,9 +430,9 @@ test.each(["saved", "replayed", "undelivered", "no issuer", "ineligible", "walle
   if (outcome === "wallet failure") {
     f.services.unlock = async () => f.session({ error: new WalletOpenError("Registration is unavailable.") });
   }
-  const issuer = spyOn(poseGuard, "selfieIssuer");
+  const issuer = spyOn(poseGuard, "presenceIssuer");
   if (outcome === "no issuer") issuer.mockReturnValue(undefined);
-  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment");
+  const enrollment = spyOn(poseGuard, "createPresenceEnrollment");
   const { events, restore } = mockAnalyticsPost(200);
   const consent: ConsentClient = { read: async () => "granted", save: async choice => choice };
   try {
@@ -507,7 +512,7 @@ test("a capture runs as busy, and another tab taking the wallet ends the request
   f.incoming.cancel = async () => { cancelled++; };
   let busy = 0;
   f.services.unlock = async () => ({ ...f.session({ wallet: f.wallet }), holdBusy: async () => { busy++; return () => {}; } });
-  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(() => new Promise(() => {})));
+  const enrollment = spyOn(poseGuard, "createPresenceEnrollment").mockReturnValue(fakeEnrollment(() => new Promise(() => {})));
   try {
     const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
     fireEvent.click(await view.findByRole("button", { name: "Continue" }));
@@ -527,8 +532,8 @@ test("a pending enrollment keeps other tabs out until it resolves", async () => 
   const f = await fixture(11);
   const holds = { taken: 0, released: 0 };
   f.services.unlock = async () => ({ ...f.session({ wallet: f.wallet }), holdBusy: async () => { holds.taken++; return () => { holds.released++; }; } });
-  const outcomes: poseGuard.PoseGuardOutcome[] = ["pending", "failed"];
-  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(async () => outcomes.shift()!));
+  const outcomes: poseGuard.PresenceEnrollmentOutcome[] = ["pending", "failed"];
+  const enrollment = spyOn(poseGuard, "createPresenceEnrollment").mockReturnValue(fakeEnrollment(async () => outcomes.shift()!));
   try {
     const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
     fireEvent.click(await view.findByRole("button", { name: "Continue" }));
@@ -548,7 +553,7 @@ for (const unresolved of [true, false]) {
     f.services.unlock = async () => ({ ...f.session({ wallet: f.wallet }), holdBusy: async () => { holds.taken++; return () => { holds.released++; }; } });
     let attempts = 0;
     // The issuer accepted the capture, then its status read failed.
-    const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(async () => {
+    const enrollment = spyOn(poseGuard, "createPresenceEnrollment").mockReturnValue(fakeEnrollment(async () => {
       attempts++; throw new Error("Status unavailable");
     }, () => unresolved));
     try {
@@ -581,7 +586,7 @@ test("another tab taking the wallet while credentials load leaves sign-in availa
 
 test("a signed-in authenticator locks and says so when another tab takes the wallet", async () => {
   localStorage.setItem("world-id-wallet-v1", JSON.stringify({ version: 1, credentialId: "ab" }));
-  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(() => new Promise(() => {})));
+  const enrollment = spyOn(poseGuard, "createPresenceEnrollment").mockReturnValue(fakeEnrollment(() => new Promise(() => {})));
   try {
     const f = await fixture(11);
     visit("/authenticator");
@@ -605,9 +610,9 @@ test("standalone creation opens a passkey wallet, enrolls a Proof of Presence an
   localStorage.clear(); visit("/");
   const f = await fixture(11);
   let mode: string | undefined;
-  let finish!: (result: poseGuard.PoseGuardOutcome) => void;
-  const outcome = new Promise<poseGuard.PoseGuardOutcome>(resolve => { finish = resolve; });
-  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(async (_video, _signal, update) => {
+  let finish!: (result: poseGuard.PresenceEnrollmentOutcome) => void;
+  const outcome = new Promise<poseGuard.PresenceEnrollmentOutcome>(resolve => { finish = resolve; });
+  const enrollment = spyOn(poseGuard, "createPresenceEnrollment").mockReturnValue(fakeEnrollment(async (_video, _signal, update) => {
     update({ phase: "checking", title: "Processing liveness", hint: "This might take a few seconds", progress: 1, cameraReady: false });
     return outcome;
   }));
@@ -624,7 +629,7 @@ test("standalone creation opens a passkey wallet, enrolls a Proof of Presence an
     expect(view.getByRole("heading", { name: "Credentials" })).toBeTruthy();
     fireEvent.click(view.getByRole("button", { name: "Set up Proof of Presence" }));
     expect(await view.findByRole("heading", { name: "Processing liveness" })).toBeTruthy();
-    expect(enrollment.mock.calls[0]!.slice(0, 2)).toEqual([f.wallet, poseGuard.selfieIssuer("staging")!]);
+    expect(enrollment.mock.calls[0]!.slice(0, 2)).toEqual([f.wallet, poseGuard.presenceIssuer("staging")!]);
 
     // Leaving and reopening continues the same enrollment instead of starting another.
     fireEvent.click(view.getByRole("button", { name: "Back to authenticator" }));
@@ -655,7 +660,7 @@ test.each([
   const list = f.wallet.listCredentials.bind(f.wallet);
   let failures = 0;
   f.wallet.listCredentials = async () => { if (failures-- > 0) throw new Error("private worker error"); return list(); };
-  const enrollment = spyOn(poseGuard, "createPoseGuardEnrollment").mockReturnValue(fakeEnrollment(async (_video, _signal, update) => {
+  const enrollment = spyOn(poseGuard, "createPresenceEnrollment").mockReturnValue(fakeEnrollment(async (_video, _signal, update) => {
     update({ phase: "checking", title: "Processing liveness", hint: "This might take a few seconds", progress: 1, cameraReady: false });
     return "completed";
   }));
@@ -680,7 +685,7 @@ test("an environment without a Proof of Presence issuer does not offer setup", a
   localStorage.setItem("world-id-wallet-v1", JSON.stringify({ version: 1, credentialId: "ab" }));
   visit("/");
   const f = await fixture(11);
-  const issuer = spyOn(poseGuard, "selfieIssuer").mockReturnValue(undefined);
+  const issuer = spyOn(poseGuard, "presenceIssuer").mockReturnValue(undefined);
   try {
     const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
     fireEvent.click(await view.findByRole("button", { name: "Sign in with passkey" }));

@@ -1,6 +1,6 @@
 import { test } from 'bun:test'
 import assert from 'node:assert/strict'
-import { ENROLLMENT_CONTEXT } from '../lib/oxide-web/face-enrollment-contract'
+import { WEB_ENROLLMENT_CONTEXT } from '../lib/oxide-web/zkp-authentication'
 import { WalletKit } from '../lib/walletkit'
 import type { WalletKit as PublishedWalletKit, CredentialStore } from '@worldcoin/walletkit-web'
 
@@ -105,8 +105,8 @@ test('uses the same subject in canonical form for enrollment and fixed width for
 	const identity = await f.wallet.prepareCredential(11n)
 	assert.deepEqual(identity, { blindingFactor: FACTOR_HEX, sub: '0x1' })
 	const nonce = `0x${'3'.padStart(64, '0')}`
-	await f.wallet.proveCredentialSub(nonce, ENROLLMENT_CONTEXT, identity.blindingFactor, identity.sub)
-	assert.deepEqual(f.parsedFields, [nonce, ENROLLMENT_CONTEXT, FACTOR_HEX, SUBJECT_HEX])
+	await f.wallet.proveCredentialSub(nonce, WEB_ENROLLMENT_CONTEXT, identity.blindingFactor, identity.sub)
+	assert.deepEqual(f.parsedFields, [nonce, WEB_ENROLLMENT_CONTEXT, FACTOR_HEX, SUBJECT_HEX])
 })
 
 test('subject preparation rejects zero and releases both fields', async () => {

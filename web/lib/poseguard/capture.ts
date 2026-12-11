@@ -1,16 +1,17 @@
 import { z } from "zod";
 import { abortable, pause } from "../async";
 import { logPoseGuardEvent, logPoseGuardStep } from "../flow-logging";
-import { CAPTURE_HOLD_DURATION_MS_V1 } from "../hold-steady-progress";
 import { isFaceTooSmall } from "../rgbnet";
 import { grabFrame, type CaptureState } from "../selfie-capture";
 import type { EngineTarget } from "./engine-checks";
 import type { ImageSize, PoseGate, PoseGuardImages, PoseGuardPrompt, PoseObservation, PoseTarget } from "./types";
-import { openPoseDetector } from "./worker";
+import { openPngEncoder, openPoseDetector } from "./worker";
 
 const CHALLENGE_TIMEOUT_MS = 45_000;
-const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const SAMPLE_GAP_MS = 1_000;
+// How long consecutive frames must pass the gate before a step completes.
+const CENTRAL_HOLD_MS = 1_200;
+const TARGET_HOLD_MS = 300;
 // The TEE issues the prompt; WalletKit types it but does not check it at runtime.
 const PoseGuardPromptSchema = z.object({
   targets: z.array(z.object({
@@ -26,6 +27,7 @@ export interface PoseFrame {
   pose: PoseObservation | null;
   stale?: boolean;
   dimensions: { stream?: ImageSize; png: ImageSize };
+  /** Copies the frame's pixels before it returns, so `release` may follow straight away, and encodes them in a worker. */
   png(signal: AbortSignal): Promise<Uint8Array>;
   release(): void;
 }
@@ -46,7 +48,10 @@ export type CapturedPoseFrame = {
   png: Uint8Array;
   size: ImageSize;
   heldMs: number;
+  /** From the target appearing to the hold completing. */
   durationMs: number;
+  /** From the hold completing to the PNG being ready; the next target is already showing. */
+  encodeMs: number;
 };
 
 export async function preparePoseGuardCamera(video: HTMLVideoElement, signal: AbortSignal, update: (state: CaptureState) => void) {
@@ -65,8 +70,9 @@ export async function preparePoseGuardCamera(video: HTMLVideoElement, signal: Ab
   try {
     active.throwIfAborted();
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("Open this page in a browser with camera access over HTTPS or localhost.");
-    const [detector] = await Promise.all([
+    const [detector, encoder] = await Promise.all([
       logPoseGuardStep("detector_initialize", () => openPoseDetector(active)),
+      logPoseGuardStep("encoder_initialize", () => openPngEncoder(active)),
       logPoseGuardStep("camera_open", () => abortable(navigator.mediaDevices.getUserMedia({
         audio: false, video: { facingMode: "user", width: { ideal: 1920 }, height: { ideal: 1080 } },
       }).then(async media => {
@@ -98,10 +104,7 @@ export async function preparePoseGuardCamera(video: HTMLVideoElement, signal: Ab
         const frame = grabFrame(video);
         const clear = () => { frame.width = frame.height = 0; };
         try {
-          const bitmap = await abortable(createImageBitmap(frame).then(bitmap => {
-            if (signal.aborted) { bitmap.close(); signal.throwIfAborted(); }
-            return bitmap;
-          }), signal);
+          const bitmap = await snapshot(frame, signal);
           const observed = await abortable(detector.analyze(bitmap, timestamp), signal);
           const stale = performance.now() - timestamp > SAMPLE_GAP_MS;
           return {
@@ -112,7 +115,7 @@ export async function preparePoseGuardCamera(video: HTMLVideoElement, signal: Ab
               stream: streamSize,
               png: [frame.width, frame.height],
             },
-            png: signal => encodePng(frame, signal),
+            png: async signal => encoder.encode(await snapshot(frame, signal), signal),
             release: clear,
           };
         } catch (error) {
@@ -137,8 +140,12 @@ export async function collectPoseGuardImages(
   const parsed = PoseGuardPromptSchema.safeParse(issuedPrompt);
   if (!parsed.success) throw new Error("WalletKit supplied an invalid PoseGuard prompt.");
   const prompt = parsed.data;
-  const active = AbortSignal.any([signal, AbortSignal.timeout(Math.min(CHALLENGE_TIMEOUT_MS, Math.floor(prompt.captureTimeoutMs)))]);
-  const accepted: Uint8Array[] = [];
+  // A failed encode aborts the capture at once, instead of when the PNGs are collected after the last step.
+  const encoding = new AbortController();
+  const active = AbortSignal.any([
+    signal, encoding.signal, AbortSignal.timeout(Math.min(CHALLENGE_TIMEOUT_MS, Math.floor(prompt.captureTimeoutMs))),
+  ]);
+  const encodes: Promise<Uint8Array>[] = [];
   const steps = [null, ...prompt.targets];
   observer?.started(prompt.targets.map(({ targetPitch, targetYaw }) => ({ pitch: targetPitch, yaw: targetYaw })));
   try {
@@ -147,8 +154,8 @@ export async function collectPoseGuardImages(
       // Positive pitch points up in FaceEngine and down in the browser estimate.
       const target = issuedTarget && { pitch: -issuedTarget.targetPitch, yaw: issuedTarget.targetYaw };
       const title = target ? turnInstruction(target) : "Look straight";
-      const requiredMs = target ? 300 : CAPTURE_HOLD_DURATION_MS_V1;
-      const completed = accepted.length;
+      const requiredMs = target ? TARGET_HOLD_MS : CENTRAL_HOLD_MS;
+      const completed = encodes.length;
       const phase = { title, target, cameraReady: true, poseStep: { index: completed + 1, total: steps.length } };
       const shownAt = performance.now();
       update({ ...phase, phase: "framing", hint: "", progress: completed / steps.length });
@@ -162,7 +169,7 @@ export async function collectPoseGuardImages(
       const loggedGates = import.meta.env.DEV ? new Set<PoseGate>() : undefined;
       // Paint each new target before looking for a matching frame.
       await pause(75, active);
-      while (accepted.length === completed) {
+      while (encodes.length === completed) {
         const frame = await readFrame(active);
         try {
           active.throwIfAborted();
@@ -188,18 +195,29 @@ export async function collectPoseGuardImages(
               // A reached target keeps its instruction; the centre frame asks the user to hold.
               update({ ...phase, title: target ? title : "Hold steady", phase: "holding", hint: "", progress: (completed + progress) / steps.length });
             } else {
-              const bytes = await frame.png(active);
-              if (active.aborted) { bytes.fill(0); active.throwIfAborted(); }
-              accepted.push(bytes);
-              const durationMs = Math.round(performance.now() - shownAt);
-              if (observer && frame.pose) {
-                observer.captured({
-                  step: phase.poseStep.index, target: issuedTarget && { pitch: issuedTarget.targetPitch, yaw: issuedTarget.targetYaw },
-                  pose: frame.pose, png: bytes, size: frame.dimensions.png, heldMs: Math.round(heldMs), durationMs,
-                });
-              }
+              const heldAt = performance.now();
+              const durationMs = Math.round(heldAt - shownAt);
+              const { pose, dimensions } = frame;
+              const step = phase.poseStep.index;
+              // The step completes on the frame that held; its PNG encodes while the next target shows.
+              const png = frame.png(active).then(bytes => {
+                if (!observer || !pose) return bytes;
+                try {
+                  observer.captured({
+                    step, target: issuedTarget && { pitch: issuedTarget.targetPitch, yaw: issuedTarget.targetYaw },
+                    pose, png: bytes, size: dimensions.png, heldMs: Math.round(heldMs), durationMs,
+                    encodeMs: Math.round(performance.now() - heldAt),
+                  });
+                } catch (error) {
+                  bytes.fill(0);
+                  throw error;
+                }
+                return bytes;
+              });
+              png.catch(error => encoding.abort(error));
+              encodes.push(png);
               // Unchanged copy: nothing on screen marks the moment a frame is taken.
-              update({ ...phase, title: target ? title : "Hold steady", phase: "captured", hint: "", progress: accepted.length / steps.length });
+              update({ ...phase, title: target ? title : "Hold steady", phase: "captured", hint: "", progress: encodes.length / steps.length });
               logPoseGuardEvent("poseguard_target", {
                 status: "captured", step: phase.poseStep.index,
                 durationMs,
@@ -215,10 +233,13 @@ export async function collectPoseGuardImages(
         }
       }
     }
-    const [centralPng, first, second, third] = accepted;
+    // In step order, whatever order the encodes finish in.
+    const [centralPng, first, second, third] = await Promise.all(encodes);
     return { centralPng, captures: [first, second, third] };
   } catch (error) {
-    for (const image of accepted) image.fill(0);
+    // Aborting first makes the pending encodes reject promptly instead of finishing.
+    encoding.abort(error);
+    for (const result of await Promise.allSettled(encodes)) if (result.status === "fulfilled") result.value.fill(0);
     throw error;
   }
 }
@@ -246,14 +267,10 @@ function poseGate(pose: PoseObservation | null, target: PoseTarget | null, [widt
   return yawMatches ? "aligned" : "yaw";
 }
 
-async function encodePng(frame: HTMLCanvasElement, signal: AbortSignal): Promise<Uint8Array> {
-  const blob = await abortable(new Promise<Blob>((resolve, reject) => {
-    frame.toBlob(value => value ? resolve(value) : reject(new Error("Could not capture a PNG frame.")), "image/png");
-  }), signal);
-  if (blob.type !== "image/png" || blob.size < 1 || blob.size > MAX_IMAGE_BYTES) throw new Error("Camera PNG is outside the supported size.");
-  return abortable(blob.arrayBuffer().then(buffer => {
-    const bytes = new Uint8Array(buffer);
-    if (signal.aborted) { bytes.fill(0); signal.throwIfAborted(); }
-    return bytes;
+/** `createImageBitmap` copies a canvas's pixels before it returns, so the canvas may be cleared straight after. */
+function snapshot(canvas: HTMLCanvasElement, signal: AbortSignal): Promise<ImageBitmap> {
+  return abortable(createImageBitmap(canvas).then(bitmap => {
+    if (signal.aborted) { bitmap.close(); signal.throwIfAborted(); }
+    return bitmap;
   }), signal);
 }

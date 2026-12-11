@@ -26,16 +26,10 @@ const expected = (overrides: Partial<WalletKitWasm> = {}): WalletKitWasm =>
   ({ url: `${origin}/assets/walletkit.wasm.gzip.bin`, byteLength: wasm.byteLength, sha256, ...overrides });
 const signal = () => new AbortController().signal;
 
-test("the gzipped WASM becomes a blob URL holding the exact original bytes", async () => {
-  const url = await loadWalletKitWasm(signal(), expected());
-  try {
-    expect(url.startsWith("blob:")).toBe(true);
-    const blob = await (await fetch(url)).blob();
-    expect(blob.type).toBe("application/wasm");
-    expect(new Uint8Array(await blob.arrayBuffer())).toEqual(wasm);
-  } finally {
-    URL.revokeObjectURL(url);
-  }
+test("the gzipped WASM becomes a WASM blob holding the exact original bytes", async () => {
+  const blob = await loadWalletKitWasm(signal(), expected());
+  expect(blob.type).toBe("application/wasm");
+  expect(new Uint8Array(await blob.arrayBuffer())).toEqual(wasm);
 });
 
 test("bytes that differ from the build's digest or size are refused", async () => {

@@ -1,7 +1,8 @@
-import type { EnrollmentCapture, EnrollmentChallenge } from "../../lib/oxide-web/face-enrollment-contract";
+import type { EnrollmentCapture } from "../../lib/oxide-web/face-enrollment-contract";
 
 export const CAPTURE_ID = "6f9619ff-8b86-4d01-b42d-00cf4fc964ff";
-export const CHALLENGE_ID = "fc863f88-844d-4e7b-8d06-ecb993b4dfb0";
+export const CHALLENGE_ISSUER = "https://pvs.test";
+export const ENROLLMENT_NONCE = `0x${"00".repeat(31)}01`;
 
 /** Synthetic v2 fields matching the TEE/signup contract; no real biometric or Nitro evidence. */
 export function enrollmentCapture(): EnrollmentCapture {
@@ -24,11 +25,25 @@ export function enrollmentCapture(): EnrollmentCapture {
   };
 }
 
-export function enrollmentChallenge(): EnrollmentChallenge {
-  return {
-    challenge_id: CHALLENGE_ID,
-    nonce: `0x${"00".repeat(31)}01`,
+export function enrollmentChallengeToken(claims: Record<string, unknown> = {}, header: Record<string, unknown> = {}): string {
+  const iat = Math.floor(Date.now() / 1000);
+  const protectedHeader = Buffer.from(JSON.stringify({
+    alg: "ES256", typ: "world-id-web-challenge-v1+jwt", kid: "fc863f88-844d-4e7b-8d06-ecb993b4dfb0",
+    ...header,
+  })).toString("base64url");
+  const payload = Buffer.from(JSON.stringify({
+    iss: CHALLENGE_ISSUER,
+    aud: "web-face-signup-service",
     challenge_type: "enrollment",
-    expires_at: new Date(Date.now() + 600_000).toISOString(),
-  };
+    nonce: ENROLLMENT_NONCE,
+    iat,
+    exp: iat + 3600,
+    ...claims,
+  })).toString("base64url");
+  // Browser parsing is tested with a placeholder signature. Only PVS authenticates the token.
+  return `${protectedHeader}.${payload}.${Buffer.alloc(64).toString("base64url")}`;
+}
+
+export function enrollmentChallengeResponse(token = enrollmentChallengeToken()): Response {
+  return Response.json({ version: 1, challenge_token: token }, { status: 201 });
 }
