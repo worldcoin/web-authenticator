@@ -157,14 +157,24 @@ test("production leaves even staging DeepFace links unconsumed", async () => {
   }
 });
 
+const legacyImage = {
+  image_url: "https://example.invalid/frame",
+  image_sha256: "ab".repeat(32),
+  encryption: { alg: "aes-256-gcm", key: "A".repeat(43) + "=", iv: "A".repeat(16) },
+};
+const metadata = { created_at: "2026-12-14T10:00:00Z", expires_at: "2026-12-14T10:05:00Z", device_name: "Desktop" };
+const linking = { version: 1, token: "A".repeat(43), expires_at: metadata.expires_at };
+const legacyOrb = { identifier: "proof_of_human", issuer_schema_id: 1 };
+const legacySelfie = { identifier: "selfie", issuer_schema_id: 11 };
+
 test.each([true, false])("decrypts a Selfie-eligible DeepFace request with legacy image = %p", async withImage => {
   const payload = await signedDeepFaceRequest();
   if (!withImage) payload.proof_request.proof_requests.shift();
-  const challenges = [{ type: "face_image", data: {
-    image_url: "https://example.invalid/frame",
-    encryption: { alg: "aes-256-gcm", key: "A".repeat(43) + "=", iv: "A".repeat(16) },
-  } }];
-  const f = await fixture(undefined, withImage ? { ...payload, challenges, certificate_lifetime_seconds: 3600 } : payload);
+  const f = await fixture(undefined, withImage ? {
+    ...payload, certificate_lifetime_seconds: 3600, account_linking: linking, request_metadata: metadata,
+    challenges: [{ type: "face_image", data: legacyImage }],
+    world_id_proof: { ...payload.world_id_proof, constraints: { any: [legacyOrb, legacySelfie] } },
+  } : payload);
   const href = "http://localhost/verify" + f.encrypted.query + "&t=deepface";
   const incoming = await routeRequest(href, signal(), () => {});
   expect(incoming).toEqual({ type: "deepface", proof: payload.proof_request });
@@ -195,6 +205,32 @@ test("DeepFace rejects mismatched envelopes, unsupported policies and challenge 
   expect(f.requests).not.toContain(WORLD_CHAIN_RPC_URL);
 });
 
+test("malformed legacy fields stop a DeepFace request before registry or image access", async () => {
+  const payload = await signedDeepFaceRequest();
+  const f = await fixture();
+  const href = "http://localhost/verify" + f.encrypted.query + "&t=deepface";
+  for (const change of [
+    { account_linking: { ...linking, token: "A".repeat(42) + "B" } },
+    { account_linking: { ...linking, version: 2 } },
+    { request_metadata: { ...metadata, expires_at: metadata.created_at } },
+    { request_metadata: { ...metadata, device_name: " " } },
+    { request_metadata: { ...metadata, extra: true } },
+    ...[[legacySelfie], [legacyOrb, legacyOrb]].map(any => ({
+      world_id_proof: { ...payload.world_id_proof, constraints: { any } },
+    })),
+    ...[
+      { image_url: "invalid" }, { image_sha256: "invalid" },
+      { encryption: { ...legacyImage.encryption, key: "AA==" } },
+      { encryption: { ...legacyImage.encryption, iv: "invalid" } },
+      { encryption: { ...legacyImage.encryption, alg: "aes-128-gcm" } },
+    ].map(fields => ({ challenges: [{ type: "face_image", data: { ...legacyImage, ...fields } }] })),
+  ]) {
+    f.encrypted.body = (await encryptedRequest({ ...payload, ...change })).body;
+    await expect(routeRequest(href, signal(), () => {})).rejects.toThrow("Invalid or unsupported DeepFace request");
+  }
+  expect(f.requests.every(url => url.startsWith("https://staging-bridge.worldcoin.org/request/"))).toBe(true);
+});
+
 test("DeepFace verifies the registered RP signature and OPRF key", async () => {
   const payload = await signedDeepFaceRequest();
   const f = await fixture(undefined, payload);
@@ -205,12 +241,39 @@ test("DeepFace verifies the registered RP signature and OPRF key", async () => {
   await expect(routeRequest(href, signal(), () => {})).rejects.toThrow("OPRF key");
 });
 
+test("connector preserves unpadded keys, bridge defaults, Zoom attribution and normalized callbacks", () => {
+  const url = new URL("https://example.com/verify?i=00000000-0000-0000-0000-000000000001&entry_point=qr_code");
+  url.searchParams.set("k", "A".repeat(43));
+  url.searchParams.set("return_to", "https://EXAMPLE.com");
+  const parsed = parseConnector(url.href);
+  expect(parsed?.key).toEqual(new Uint8Array(32));
+  expect(parsed?.bridgeUrl).toBe("https://bridge.worldcoin.org");
+  expect(parsed?.returnUrl).toBe("https://example.com/");
+  url.searchParams.set("b", "https://staging-bridge.worldcoin.org/");
+  url.searchParams.set("return_to", "");
+  expect(parseConnector(url.href)?.bridgeUrl).toBe("https://staging-bridge.worldcoin.org");
+  expect(parseConnector(url.href)?.returnUrl).toBeUndefined();
+});
+
 test("connector rejects unofficial bridges, duplicates, malformed keys and unsafe callbacks", async () => {
-  const { payload } = await signedRequest(); const f = await encryptedRequest(payload);
-  for (const suffix of ["&i=other", "&b=https://evil.example", "&return_to=javascript:alert(1)"]) {
-    expect(() => parseConnector("http://localhost" + f.query + suffix)).toThrow();
+  const { payload } = await signedRequest();
+  const { query } = await encryptedRequest(payload);
+  const url = new URL("http://localhost" + query);
+  for (const name of ["i", "k", "b", "t", "return_to"]) {
+    const duplicate = new URL(url);
+    duplicate.searchParams.append(name, "value");
+    duplicate.searchParams.append(name, "other");
+    expect(() => parseConnector(duplicate.href)).toThrow("Duplicate connector parameters");
   }
-  expect(() => parseConnector("http://localhost/?i=bad&k=bad")).toThrow();
+  for (const [name, value] of [
+    ["i", "bad"], ["b", "https://evil.example"], ["k", "A".repeat(44)], ["k", "A".repeat(42) + "=="],
+    ["k", "!".repeat(43)], ["return_to", "javascript:alert(1)"], ["return_to", "http://example.com"],
+    ["return_to", "https://user:pass@example.com"], ["return_to", "https://example.com/" + "a".repeat(2048)],
+  ]) {
+    const invalid = new URL(url);
+    invalid.searchParams.set(name, value);
+    expect(() => parseConnector(invalid.href)).toThrow("Invalid World ID connector link");
+  }
   expect(() => returnUrl("https://user:pass@example.com")).toThrow();
   expect(returnUrl("http://localhost:3000/done")).toBe("http://localhost:3000/done");
 });

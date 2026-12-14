@@ -15,9 +15,9 @@ export async function loadDeepFaceRequest(
 ): Promise<DeepFaceRequest> {
 	const parsed = DeepFaceEnvelope.safeParse(parseRequestJson(json))
 	if (!parsed.success) throw new Error('Invalid or unsupported DeepFace request.')
-	const { id, world_id_proof, proof_request: proof } = parsed.data
+	const { id, signal: legacySignal, proof } = parsed.data
 	const challengeSignal = stringToHex(id)
-	if (proof.id !== id || world_id_proof.signal !== id || proof.proof_requests.some(item => item.signal !== challengeSignal))
+	if (proof.id !== id || legacySignal !== id || proof.proof_requests.some(item => item.signal !== challengeSignal))
 		throw new Error('DeepFace challenge ID and signals disagree.')
 
 	// Zoom replaces the first byte of keccak256(nonce || UTF-8 challenge ID) with 0x03.

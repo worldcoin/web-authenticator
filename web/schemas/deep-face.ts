@@ -25,20 +25,55 @@ const DeepFaceProof = z.strictObject({
 })
 export type DeepFaceProof = z.infer<typeof DeepFaceProof>
 
-// Recognize Zoom's optional legacy fields, but strip the image data, linking
-// token and display metadata. None of these are authenticated by the proof request.
+// Zoom's optional legacy fields are unsigned. Validate their wire format and
+// keep only the challenge binding and V4 proof for the request handler.
+const FaceImage = z.strictObject({
+	type: z.literal('face_image'),
+	data: z.strictObject({
+		image_url: z.url(),
+		image_sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+		encryption: z.strictObject({
+			alg: z.literal('aes-256-gcm'),
+			key: z.string().regex(/^[A-Za-z0-9+/]{43}=$/),
+			iv: z.string().regex(/^[A-Za-z0-9+/]{16}$/),
+		}),
+	}),
+})
+
+const AccountLinking = z.strictObject({
+	version: z.literal(1),
+	token: z.string().regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/),
+	expires_at: z.iso.datetime(),
+})
+
+const RequestMetadata = z.strictObject({
+	created_at: z.iso.datetime(),
+	expires_at: z.iso.datetime(),
+	device_name: z.string().trim().min(1).max(64).optional(),
+}).refine(metadata => Date.parse(metadata.expires_at) > Date.parse(metadata.created_at))
+
+const LegacyConstraints = z.strictObject({
+	any: z.array(z.strictObject({
+		identifier: z.string().min(1),
+		issuer_schema_id: z.union([z.literal(1), z.literal(11)]),
+	})).min(1)
+		.refine(items => new Set(items.map(item => item.identifier)).size === items.length)
+		.refine(items => items.some(item => item.issuer_schema_id === 1)),
+})
+
 export const DeepFaceEnvelope = z.strictObject({
 	type: z.literal('deep_face'),
 	id: z.uuid(),
-	challenges: z.tuple([z.strictObject({ type: z.literal('face_image'), data: z.object({}) })]).optional(),
-	account_linking: z.object({}).optional(),
-	request_metadata: z.object({}).optional(),
+	challenges: z.tuple([FaceImage]).optional(),
+	account_linking: AccountLinking.optional(),
+	request_metadata: RequestMetadata.optional(),
 	certificate_lifetime_seconds: z.int().positive().optional(),
-	world_id_proof: z.object({
+	world_id_proof: z.strictObject({
 		app_id: z.string().min(1),
 		action: z.string().min(1),
-		signal: z.string(),
+		signal: z.string().min(1),
 		verification_level: z.literal('orb'),
+		constraints: LegacyConstraints.optional(),
 	}),
 	proof_request: DeepFaceProof,
-})
+}).transform(({ id, world_id_proof, proof_request }) => ({ id, signal: world_id_proof.signal, proof: proof_request }))
