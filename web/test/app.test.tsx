@@ -2,9 +2,9 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, spyOn, test }
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { AuthenticatorAppV1 } from "../App";
-import { signedRequest } from "../../tests/integration/fixtures/request";
+import { signedDeepFaceRequest, signedRequest } from "../../tests/integration/fixtures/request";
 import { ENVIRONMENTS } from "../../config/environment";
-import type { IncomingRequest } from "../lib/incoming-request";
+import type { WorldIdRequest } from "../lib/incoming-request";
 import type { WalletKit, CredentialMetadata } from "../lib/walletkit";
 import { RequestExpiredError } from "../lib/proof-request";
 import { WalletBusyElsewhereError, WalletOpenError } from "../lib/wallet-errors";
@@ -29,7 +29,8 @@ async function fixture(schema: number, available = false) {
   const credential = { credentialId: 1n, issuerSchemaId: BigInt(schema), isExpired: false, expiresAt: BigInt(Math.floor(Date.now()/1000)+3600), genesisIssuedAt: 0n } as CredentialMetadata;
   let records = available ? [credential] : [];
   const calls = { unlocked: 0, prove: 0, deliver: [] as string[], failDelivery: false, listed: 0, deleted: [] as bigint[], failDelete: false, terminated: 0, busy: 0, idle: 0 };
-  const incoming: IncomingRequest = {
+  const incoming: WorldIdRequest = {
+    type: "wld",
     proof: payload.proof_request, label: "rp_1",
     validate: async () => {}, cancel: async () => {},
     deliver: async proof => { calls.deliver.push(proof); if (calls.failDelivery) throw new Error("Transport unavailable"); },
@@ -45,7 +46,7 @@ async function fixture(schema: number, available = false) {
   const takeover = new AbortController();
   Object.defineProperty(wallet, "takenOver", { value: takeover.signal });
   const services = {
-    load: async (): Promise<IncomingRequest | null> => incoming,
+    load: async (): Promise<WorldIdRequest | null> => incoming,
     open: async () => wallet,
     unlock: async (): Promise<RequestWalletSession> => { calls.unlocked++; return session({ wallet }); },
   };
@@ -56,6 +57,16 @@ async function fixture(schema: number, available = false) {
   const issue = () => { records = [credential]; };
   return { services, calls, incoming, wallet, issue, takeover, session };
 }
+test("a validated DeepFace request stops before the Presence flow or passkey access", async () => {
+  const f = await fixture(11);
+  const { proof_request } = await signedDeepFaceRequest();
+  const load = async () => ({ type: "deepface" as const, proof: proof_request });
+  const view = render(<AuthenticatorAppV1 services={{ ...f.services, load }} consent={decidedConsent} />);
+  expect(await view.findByRole("heading", { name: "This request isn’t supported here" })).toBeTruthy();
+  expect(view.queryByRole("button", { name: "Continue" })).toBeNull();
+  expect(f.calls.unlocked).toBe(0);
+});
+
 test("unsupported presence requirements stop before passkey setup", async () => {
   const f = await fixture(11); f.incoming.unsupportedReason = "User presence is not implemented.";
   const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
@@ -65,7 +76,7 @@ test("unsupported presence requirements stop before passkey setup", async () => 
 });
 
 test("request intro names the RP only after validation, then starts the check", async () => {
-  const f = await fixture(11); let opened = 0; let resolve!: (request: IncomingRequest) => void;
+  const f = await fixture(11); let opened = 0; let resolve!: (request: WorldIdRequest) => void;
   f.services.load = () => new Promise(done => { resolve = done; });
   const open = f.services.open; f.services.open = async (...args) => { opened++; return open(...args); };
   window.history.replaceState(null, "", "/verify?t=wld&i=550e8400-e29b-41d4-a716-446655440000&k=a2V5");

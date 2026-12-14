@@ -13,6 +13,7 @@ import {
 	type Constraint,
 	type Payload,
 	type ProofRequest,
+	type SignedRequest,
 } from '../schemas/proof-request'
 
 const record = (value: unknown): value is Record<string, unknown> =>
@@ -21,7 +22,7 @@ const record = (value: unknown): value is Record<string, unknown> =>
 /** The request is past its signed expiry, or the bridge no longer holds it. */
 export class RequestExpiredError extends Error {}
 
-export function checkExpiry(request: ProofRequest) {
+export function checkExpiry(request: SignedRequest) {
 	const now = Math.floor(Date.now() / 1000)
 	if (
 		request.created_at > now + 30 ||
@@ -31,9 +32,12 @@ export function checkExpiry(request: ProofRequest) {
 	)
 		throw new RequestExpiredError('The request is expired or its timestamp is invalid. Start a new request at the relying party.')
 }
-export function parsePayload(json: string, environment = currentProtocolEnvironment()): Payload {
+export function parseRequestJson(json: string): unknown {
 	if (json.length > 131072) throw new Error('Request payload is too large.')
-	const p: unknown = JSON.parse(json)
+	return JSON.parse(json)
+}
+export function parsePayload(json: string, environment = currentProtocolEnvironment()): Payload {
+	const p = parseRequestJson(json)
 	if (!record(p) || !acceptsRequestEnvironment(p.environment, environment)) throw new Error(`This authenticator accepts ${environment} requests only.`)
 	if (!ProofProtocol.safeParse(p.proof_request).success)
 		throw new Error('Only World ID 4.0 uniqueness requests are supported by this web authenticator.')
@@ -87,7 +91,7 @@ export function parsePayload(json: string, environment = currentProtocolEnvironm
 	checkExpiry(payload.proof_request)
 	return payload
 }
-export async function validateSignature(request: ProofRequest, signal: AbortSignal, environment: ProtocolEnvironment = currentProtocolEnvironment()) {
+export async function validateSignature(request: SignedRequest, signal: AbortSignal, environment: ProtocolEnvironment = currentProtocolEnvironment()) {
 	checkExpiry(request)
 	const rp = await readRegisteredRp(request.rp_id, environment, AbortSignal.any([signal, AbortSignal.timeout(20000)])).catch(cause => {
 		signal.throwIfAborted()

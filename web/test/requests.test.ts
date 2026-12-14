@@ -1,8 +1,9 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { keccak256, stringToHex } from "viem";
 import { ENVIRONMENTS, WORLD_CHAIN_RPC_URL } from "../../config/environment";
-import { signedRequest, encryptedRequest, rpRegistryReply } from "../../tests/integration/fixtures/request";
-import { loadIncomingRequest, publicRequestUnsupportedReason } from "../lib/incoming-request";
+import { signedRequest, signedDeepFaceRequest, encryptedRequest, rpRegistryReply } from "../../tests/integration/fixtures/request";
+import { routeRequest } from "../lib/request-router";
+import { publicRequestUnsupportedReason } from "../lib/incoming-request";
 import { parseConnector, returnUrl } from "../lib/connector";
 import { parsePayload, validateSignature } from "../lib/proof-request";
 import { proveAndDeliver } from "../lib/prove";
@@ -12,10 +13,16 @@ import { proofResponse } from "./fixtures/proof-response";
 let restore: (() => void) | undefined;
 afterEach(() => { restore?.(); });
 const signal = () => new AbortController().signal;
-async function fixture(returnToUrl?: string) {
+async function loadWorldId(href: string) {
+  const request = await routeRequest(href, signal(), () => {});
+  if (request?.type !== "wld") throw new Error("Expected a World ID request");
+  return request;
+}
+
+async function fixture(returnToUrl?: string, envelope?: object) {
   const { payload, registry } = await signedRequest();
   if (returnToUrl !== undefined) payload.return_to_url = returnToUrl;
-  const encrypted = await encryptedRequest(payload);
+  const encrypted = await encryptedRequest(envelope ?? payload);
   const sent: unknown[] = [];
   const requests: string[] = [];
   const mock = spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -35,15 +42,15 @@ async function fixture(returnToUrl?: string) {
 }
 test("fetches, decrypts and validates a real-format RP request; encrypts the matching proof response", async () => {
   const f = await fixture();
-  const incoming = await loadIncomingRequest("http://localhost" + f.encrypted.query, signal(), () => {});
-  expect(incoming?.proof).toEqual(f.payload.proof_request);
+  const incoming = await loadWorldId("http://localhost" + f.encrypted.query);
+  expect(incoming.proof).toEqual(f.payload.proof_request);
   const response = proofResponse();
-  await incoming!.deliver(JSON.stringify(response), signal());
+  await incoming.deliver(JSON.stringify(response), signal());
   expect(f.sent).toEqual([{ proof_response: response }]);
-  await incoming!.cancel(signal());
+  await incoming.cancel(signal());
   expect(f.sent[1]).toEqual({ error_code: "verification_rejected" });
-  await expect(incoming!.deliver(JSON.stringify({ ...response, id: "wrong" }), signal())).rejects.toThrow("mismatched");
-  await expect(incoming!.deliver(JSON.stringify({ ...response, responses: [null] }), signal())).rejects.toThrow("invalid proof response");
+  await expect(incoming.deliver(JSON.stringify({ ...response, id: "wrong" }), signal())).rejects.toThrow("mismatched");
+  await expect(incoming.deliver(JSON.stringify({ ...response, responses: [null] }), signal())).rejects.toThrow("invalid proof response");
   expect(f.sent).toHaveLength(2);
 });
 
@@ -58,14 +65,14 @@ test("cancels an oversized bridge response before parsing it", async () => {
     cancel() { cancelled = true; },
   });
   spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(body));
-  await expect(loadIncomingRequest("http://localhost" + encrypted.query, signal(), () => {}))
+  await expect(loadWorldId("http://localhost" + encrypted.query))
     .rejects.toThrow("bridge response is too large");
   expect(cancelled).toBe(true);
 });
 
 test("the public flow accepts Selfie requests but rejects other schemas, mixed alternatives and unsupported requirements", async () => {
   const f = await fixture();
-  const incoming = (await loadIncomingRequest("http://localhost" + f.encrypted.query, signal(), () => {}))!;
+  const incoming = await loadWorldId("http://localhost" + f.encrypted.query);
   expect(publicRequestUnsupportedReason(incoming)).toBeUndefined();
   incoming.proof.proof_requests.push({ identifier: "orb", issuer_schema_id: 1 });
   incoming.proof.constraints = { any: [incoming.proof.proof_requests[0]!.identifier, "orb"] };
@@ -84,24 +91,24 @@ test.each([
 ])("return navigation uses only the encrypted payload with $name", async ({ payloadUrl, queryUrl }) => {
   const f = await fixture(payloadUrl);
   const query = f.encrypted.query + (queryUrl ? `&return_to=${encodeURIComponent(queryUrl)}` : "");
-  const incoming = await loadIncomingRequest("http://localhost" + query, signal(), () => {});
+  const incoming = await loadWorldId("http://localhost" + query);
   expect(incoming).not.toBeNull();
-  expect(incoming!.returnUrl).toBe(payloadUrl);
+  expect(incoming.returnUrl).toBe(payloadUrl);
 });
 test("conflicting connector and payload callbacks reject the request", async () => {
   const f = await fixture("https://app.example/done");
   const query = f.encrypted.query + `&return_to=${encodeURIComponent("https://attacker.example/")}`;
-  await expect(loadIncomingRequest("http://localhost" + query, signal(), () => {})).rejects.toThrow("return URLs disagree");
+  await expect(loadWorldId("http://localhost" + query)).rejects.toThrow("return URLs disagree");
 });
 test("invalid signer and OPRF binding stop a request before wallet access", async () => {
   const f = await fixture(); f.registry.oprfKeyId = "0x2";
-  await expect(loadIncomingRequest("http://localhost" + f.encrypted.query, signal(), () => {})).rejects.toThrow("OPRF key");
+  await expect(loadWorldId("http://localhost" + f.encrypted.query)).rejects.toThrow("OPRF key");
   f.registry.oprfKeyId = "0x1"; f.registry.signer = `0x${"2".repeat(40)}`;
-  await expect(loadIncomingRequest("http://localhost" + f.encrypted.query, signal(), () => {})).rejects.toThrow("signature");
+  await expect(loadWorldId("http://localhost" + f.encrypted.query)).rejects.toThrow("signature");
 });
 test("proof generation revalidates the request and passes its constraints unchanged", async () => {
   const f = await fixture();
-  const incoming = (await loadIncomingRequest("http://localhost" + f.encrypted.query, signal(), () => {}))!;
+  const incoming = await loadWorldId("http://localhost" + f.encrypted.query);
   let serialized = "";
   const wallet = {
     listCredentials: async () => [{ issuerSchemaId: 11n, isExpired: false, expiresAt: BigInt(Math.floor(Date.now()/1000)+3600), genesisIssuedAt: 0n }],
@@ -119,6 +126,85 @@ test("proof generation revalidates the request and passes its constraints unchan
   expect(serialized).toBe("");
   expect(f.sent).toHaveLength(1);
 });
+test("connector defaults to wld and rejects unknown or repeated types", async () => {
+  const { encrypted } = await fixture();
+  const href = "http://localhost/verify" + encrypted.query;
+  expect(parseConnector(href)?.type).toBe("wld");
+  expect((await loadWorldId(href + "&t=wld")).type).toBe("wld");
+  for (const suffix of ["&t=", "&t=other", "&t=deepface&t=wld", "&t=deepface&return_to=zoom"]) {
+    expect(() => parseConnector(href + suffix)).toThrow();
+  }
+});
+
+test("DeepFace rejects the production bridge before consuming the request", async () => {
+  const f = await fixture();
+  const href = "http://localhost/verify" + f.encrypted.query.replace("staging-bridge", "bridge") + "&t=deepface";
+  await expect(routeRequest(href, signal(), () => {})).rejects.toThrow("staging");
+  expect(f.requests).toEqual([]);
+});
+
+test("production leaves even staging DeepFace links unconsumed", async () => {
+  const f = await fixture();
+  const previous = process.env.VITE_APP_ENV;
+  try {
+    process.env.VITE_APP_ENV = "production";
+    const href = "http://localhost/verify" + f.encrypted.query + "&t=deepface";
+    await expect(routeRequest(href, signal(), () => {})).rejects.toThrow("staging");
+    expect(f.requests).toEqual([]);
+  } finally {
+    if (previous === undefined) delete process.env.VITE_APP_ENV;
+    else process.env.VITE_APP_ENV = previous;
+  }
+});
+
+test.each([true, false])("decrypts a Selfie-eligible DeepFace request with legacy image = %p", async withImage => {
+  const payload = await signedDeepFaceRequest();
+  if (!withImage) payload.proof_request.proof_requests.shift();
+  const challenges = [{ type: "face_image", data: {
+    image_url: "https://example.invalid/frame",
+    encryption: { alg: "aes-256-gcm", key: "A".repeat(43) + "=", iv: "A".repeat(16) },
+  } }];
+  const f = await fixture(undefined, withImage ? { ...payload, challenges, certificate_lifetime_seconds: 3600 } : payload);
+  const href = "http://localhost/verify" + f.encrypted.query + "&t=deepface";
+  const incoming = await routeRequest(href, signal(), () => {});
+  expect(incoming).toEqual({ type: "deepface", proof: payload.proof_request });
+  expect(f.requests).toEqual([expect.stringContaining("staging-bridge.worldcoin.org/request/"), WORLD_CHAIN_RPC_URL]);
+  expect(f.sent).toEqual([]);
+});
+
+test("DeepFace rejects mismatched envelopes, unsupported policies and challenge substitution before registry access", async () => {
+  const payload = await signedDeepFaceRequest();
+  const proof = payload.proof_request;
+  const [orb, selfie] = proof.proof_requests;
+  const f = await fixture();
+  const href = "http://localhost/verify" + f.encrypted.query + "&t=deepface";
+  for (const change of [
+    { type: "wld" }, { proof_request: undefined }, { id: crypto.randomUUID() },
+    { require_user_presence: true }, { challenges: [{ type: "unknown", data: {} }] },
+    { world_id_proof: { ...payload.world_id_proof, signal: "different" } },
+    ...[
+      { proof_type: "uniqueness" }, { version: 2 }, { session_id: "session" }, { challenge_hash: proof.action },
+      { strictness: 2 }, { return_live_capture: false }, { proof_requests: [orb] }, { proof_requests: [selfie, selfie] },
+      { proof_requests: [{ ...selfie, identifier: "poh" }] }, { proof_requests: [{ ...selfie, signal: "0x00" }] },
+      { action: "0x03" + "00".repeat(31) }, { nonce: "0x" + "ff".repeat(32) }, { expires_at: proof.created_at },
+    ].map(fields => ({ proof_request: { ...proof, ...fields } })),
+  ]) {
+    f.encrypted.body = (await encryptedRequest({ ...payload, ...change })).body;
+    await expect(routeRequest(href, signal(), () => {})).rejects.toThrow(/DeepFace|expired/);
+  }
+  expect(f.requests).not.toContain(WORLD_CHAIN_RPC_URL);
+});
+
+test("DeepFace verifies the registered RP signature and OPRF key", async () => {
+  const payload = await signedDeepFaceRequest();
+  const f = await fixture(undefined, payload);
+  const href = "http://localhost/verify" + f.encrypted.query + "&t=deepface";
+  f.registry.signer = `0x${"2".repeat(40)}`;
+  await expect(routeRequest(href, signal(), () => {})).rejects.toThrow("signature");
+  f.registry.oprfKeyId = "0x2";
+  await expect(routeRequest(href, signal(), () => {})).rejects.toThrow("OPRF key");
+});
+
 test("connector rejects unofficial bridges, duplicates, malformed keys and unsafe callbacks", async () => {
   const { payload } = await signedRequest(); const f = await encryptedRequest(payload);
   for (const suffix of ["&i=other", "&b=https://evil.example", "&return_to=javascript:alert(1)"]) {

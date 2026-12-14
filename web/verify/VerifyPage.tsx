@@ -1,11 +1,13 @@
 import { useRouter } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
-import { loadIncomingRequest, type IncomingRequest } from "../lib/incoming-request";
+import { routeRequest, type IncomingRequest } from "../lib/request-router";
+import { requestFrame } from "../components/styles";
+import { RequestProblem } from "./RequestIntro";
 import { RequestExpiredError } from "../lib/proof-request";
 import { openAuthenticator, openRequestWallet } from "../lib/wallet-session";
 import { PublicRequestFlow } from "./PublicRequestFlow";
 
-export const defaultServices = { open: openAuthenticator, load: loadIncomingRequest, unlock: openRequestWallet };
+export const defaultServices = { open: openAuthenticator, load: routeRequest, unlock: openRequestWallet };
 export type Services = typeof defaultServices;
 
 /** Where request links open: loads and validates the request in the URL, then runs the flow. */
@@ -47,6 +49,11 @@ export function VerifyPage({ services }: { services: Services }) {
     const timer = setTimeout(() => setExpired(true), Math.max(0, incoming.proof.expires_at * 1000 - Date.now()));
     return () => clearTimeout(timer);
   }, [incoming]);
+
+  if (incoming?.type === "deepface") return <div className={requestFrame}>
+    <RequestProblem state={expired ? "expired" : "unsupported"}
+      reason="DeepFace verification is not yet available here. Return to the app to start again." />
+  </div>;
 
   return <PublicRequestFlow incoming={incoming} loading={loading} failed={loadFailed} expired={loadExpired || expired}
     onUnlock={services.unlock} onDispose={() => { setIncoming(null); source.current = null; }}

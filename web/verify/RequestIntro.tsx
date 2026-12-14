@@ -23,6 +23,14 @@ export function RequestIntro({ state, rp, reason, returnUrl, pending, onStart, o
   if (state === "verifying" || state === "ready") {
     return <RequestConsent rp={state === "ready" ? rp : undefined} pending={pending} onStart={onStart} onCancel={onCancel} />;
   }
+  return <RequestProblem state={state} reason={reason} returnUrl={returnUrl} />;
+}
+
+export function RequestProblem({ state, reason, returnUrl }: {
+  state: "expired" | "invalid" | "unsupported";
+  reason?: string;
+  returnUrl?: string;
+}) {
   const title = state === "expired" ? "This request has expired"
     : state === "unsupported" ? "This request isn’t supported here"
     : "This request can’t be verified";

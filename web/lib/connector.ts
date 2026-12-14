@@ -1,5 +1,12 @@
-export const BRIDGE_ORIGINS = ['https://bridge.worldcoin.org', 'https://staging-bridge.worldcoin.org']
-export type Connector = { requestId: string; key: Uint8Array<ArrayBuffer>; bridgeUrl: string; returnUrl?: string }
+export const STAGING_BRIDGE = 'https://staging-bridge.worldcoin.org'
+export const BRIDGE_ORIGINS = ['https://bridge.worldcoin.org', STAGING_BRIDGE]
+export type Connector = {
+	type: 'wld' | 'deepface'
+	requestId: string
+	key: Uint8Array<ArrayBuffer>
+	bridgeUrl: string
+	returnUrl?: string
+}
 
 export function decodeBase64(value: unknown, maxBytes: number): Uint8Array<ArrayBuffer> {
 	if (
@@ -46,10 +53,11 @@ export function parseConnector(href: string): Connector | null {
 	if (!params.has('i') && !params.has('k')) return null
 	for (const name of ['i', 'k', 'b', 't', 'return_to'])
 		if (params.getAll(name).length > 1) throw new Error('Duplicate connector parameters.')
+	const type = params.get('t') ?? 'wld'
 	const requestId = params.get('i') ?? ''
 	if (
 		!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId) ||
-		(params.has('t') && params.get('t') !== 'wld')
+		(type !== 'wld' && type !== 'deepface')
 	)
 		throw new Error('Invalid World ID connector link.')
 	const key = decodeBase64(params.get('k'), 32)
@@ -57,5 +65,5 @@ export function parseConnector(href: string): Connector | null {
 	const bridgeUrl = (params.get('b') || BRIDGE_ORIGINS[0]).replace(/\/$/, '')
 	if (!BRIDGE_ORIGINS.includes(bridgeUrl))
 		throw new Error('This authenticator only accepts the official World ID bridges.')
-	return { requestId, key, bridgeUrl, returnUrl: returnUrl(params.get('return_to')) }
+	return { type, requestId, key, bridgeUrl, returnUrl: returnUrl(params.get('return_to')) }
 }
