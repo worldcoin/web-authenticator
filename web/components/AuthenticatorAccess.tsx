@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { abortable, onAbort } from "../lib/async";
 import { createPresenceEnrollment, holdingBusy, presenceIssuer, type RunPresenceEnrollment } from "../lib/poseguard/enrollment";
 import { hasSavedWallet, type WalletOpenMode } from "../lib/wallet-session";
@@ -6,8 +6,7 @@ import { WalletTakenOverError, walletOpenErrorMessage } from "../lib/wallet-erro
 import type { CredentialMetadata, WalletKit } from "../lib/walletkit";
 import { AccessOptions } from "./AccessOptions";
 import { CredentialsPanel } from "./CredentialsPanel";
-
-const ProofOfPresence = lazy(() => import("./ProofOfPresence"));
+import ProofOfPresence from "./ProofOfPresence";
 
 export function AuthenticatorAccess({ onOpen, onSignedIn }: {
   onOpen: (signal: AbortSignal, progress: (message: string) => void, mode?: WalletOpenMode) => Promise<WalletKit>;
@@ -92,9 +91,7 @@ export function AuthenticatorAccess({ onOpen, onSignedIn }: {
     setError(undefined);
   };
 
-  if (enrolling && enrollment) return <Suspense fallback={<p className="sr-only" role="status">Opening Proof of Presence…</p>}>
-    <ProofOfPresence onClose={leaveProofOfPresence} backLabel="Back to authenticator" enroll={enrollment.enroll} onReturn={leaveProofOfPresence} />
-  </Suspense>;
+  if (enrolling && enrollment) return <ProofOfPresence onClose={leaveProofOfPresence} backLabel="Back to authenticator" enroll={enrollment.enroll} onReturn={leaveProofOfPresence} />;
 
   return <article className="flex min-h-full flex-col p-6 text-foreground-primary min-[600px]:p-10">
     {records
