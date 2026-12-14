@@ -1,7 +1,9 @@
-import { lazy, Suspense, use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { use, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { AnalyticsConsentContext, CaptureScreenContext, RequestControlsContext } from "../AppShell";
 import { RequestIntro } from "./RequestIntro";
 import { RequestCompletion } from "./RequestCompletion";
+// Keep the capture screen in the entry bundle for Promon Shield compatibility.
+import ProofOfPresence from "../components/ProofOfPresence";
 import { ProcessingStatus, type EndAction } from "../components/ProcessingStatus";
 import { checkRequestCredentials, publicRequestUnsupportedReason, type IncomingRequest } from "../lib/incoming-request";
 import { checkExpiry, RequestExpiredError } from "../lib/proof-request";
@@ -16,7 +18,6 @@ import { createPresenceEnrollment, holdingBusy, PoseGuardRejectedError, presence
 import { ProofReplayedError, proveAndDeliver } from "../lib/prove";
 import { captureFrame, requestFrame } from "../components/styles";
 
-const ProofOfPresence = lazy(() => import("../components/ProofOfPresence"));
 // Shown once a credential is in the wallet, while the proof is created and sent.
 const PROVING = { title: "Credential received", hint: "Generating proof" };
 const APP_NOT_NOTIFIED = "The requesting app could not be notified. Return there to start again.";
@@ -226,11 +227,9 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
       <ProcessingStatus title={PROVING.hint} done={flow.stage === "all-set"} endAction={endAction} />
     </section>}
     {flow.stage === "capture" && <CaptureScreenContext value={setRequestCaptureActive}>
-      <Suspense fallback={<p className="sr-only" role="status">Opening Proof of Presence…</p>}>
-        <div data-request-destination className={captureFrame} data-testid="request-frame">
-          <ProofOfPresence fromRequest onClose={cancel} backLabel="Cancel check" enroll={flow.enroll} endAction={endAction} />
-        </div>
-      </Suspense>
+      <div data-request-destination className={captureFrame} data-testid="request-frame">
+        <ProofOfPresence fromRequest onClose={cancel} backLabel="Cancel check" enroll={flow.enroll} endAction={endAction} />
+      </div>
     </CaptureScreenContext>}
     {(intro || departingRequester !== undefined) && <div
       className={`${requestFrame} ${intro ? "flex-1" : "departing-intro"}`}
