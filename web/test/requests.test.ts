@@ -3,7 +3,7 @@ import { keccak256, stringToHex } from "viem";
 import { ENVIRONMENTS, WORLD_CHAIN_RPC_URL } from "../../config/environment";
 import { signedRequest, signedDeepFaceRequest, encryptedRequest, rpRegistryReply } from "../../tests/integration/fixtures/request";
 import { routeRequest } from "../lib/request-router";
-import { publicRequestUnsupportedReason } from "../lib/incoming-request";
+import { publicRequestUnsupportedReason } from "../lib/idkit-request";
 import { parseConnector, returnUrl } from "../lib/connector";
 import { parsePayload, validateSignature } from "../lib/proof-request";
 import { proveAndDeliver } from "../lib/prove";
@@ -13,9 +13,9 @@ import { proofResponse } from "./fixtures/proof-response";
 let restore: (() => void) | undefined;
 afterEach(() => { restore?.(); });
 const signal = () => new AbortController().signal;
-async function loadWorldId(href: string) {
+async function loadIDKit(href: string) {
   const request = await routeRequest(href, signal(), () => {});
-  if (request?.type !== "wld") throw new Error("Expected a World ID request");
+  if (request?.type !== "wld") throw new Error("Expected an IDKit request");
   return request;
 }
 
@@ -49,7 +49,7 @@ async function fixture({ returnToUrl, envelope, proofContext }: {
 }
 test("fetches, decrypts and validates a real-format RP request; encrypts the matching proof response", async () => {
   const f = await fixture();
-  const incoming = await loadWorldId("http://localhost" + f.encrypted.query);
+  const incoming = await loadIDKit("http://localhost" + f.encrypted.query);
   expect(incoming.proof).toEqual(f.payload.proof_request);
   const response = proofResponse();
   await incoming.deliver(JSON.stringify(response), signal());
@@ -72,14 +72,14 @@ test("cancels an oversized bridge response before parsing it", async () => {
     cancel() { cancelled = true; },
   });
   spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(body));
-  await expect(loadWorldId("http://localhost" + encrypted.query))
+  await expect(loadIDKit("http://localhost" + encrypted.query))
     .rejects.toThrow("bridge response is too large");
   expect(cancelled).toBe(true);
 });
 
 test("the public flow accepts Selfie requests but rejects other schemas, mixed alternatives and unsupported requirements", async () => {
   const f = await fixture();
-  const incoming = await loadWorldId("http://localhost" + f.encrypted.query);
+  const incoming = await loadIDKit("http://localhost" + f.encrypted.query);
   expect(publicRequestUnsupportedReason(incoming)).toBeUndefined();
   incoming.proof.proof_requests.push({ identifier: "orb", issuer_schema_id: 1 });
   incoming.proof.constraints = { any: [incoming.proof.proof_requests[0]!.identifier, "orb"] };
@@ -98,24 +98,24 @@ test.each([
 ])("return navigation uses only the encrypted payload with $name", async ({ payloadUrl, queryUrl }) => {
   const f = await fixture({ returnToUrl: payloadUrl });
   const query = f.encrypted.query + (queryUrl ? `&return_to=${encodeURIComponent(queryUrl)}` : "");
-  const incoming = await loadWorldId("http://localhost" + query);
+  const incoming = await loadIDKit("http://localhost" + query);
   expect(incoming).not.toBeNull();
   expect(incoming.returnUrl).toBe(payloadUrl);
 });
 test("conflicting connector and payload callbacks reject the request", async () => {
   const f = await fixture({ returnToUrl: "https://app.example/done" });
   const query = f.encrypted.query + `&return_to=${encodeURIComponent("https://attacker.example/")}`;
-  await expect(loadWorldId("http://localhost" + query)).rejects.toThrow("return URLs disagree");
+  await expect(loadIDKit("http://localhost" + query)).rejects.toThrow("return URLs disagree");
 });
 test("invalid signer and OPRF binding stop a request before wallet access", async () => {
   const f = await fixture(); f.registry.oprfKeyId = "0x2";
-  await expect(loadWorldId("http://localhost" + f.encrypted.query)).rejects.toThrow("OPRF key");
+  await expect(loadIDKit("http://localhost" + f.encrypted.query)).rejects.toThrow("OPRF key");
   f.registry.oprfKeyId = "0x1"; f.registry.signer = `0x${"2".repeat(40)}`;
-  await expect(loadWorldId("http://localhost" + f.encrypted.query)).rejects.toThrow("signature");
+  await expect(loadIDKit("http://localhost" + f.encrypted.query)).rejects.toThrow("signature");
 });
 test("proof generation revalidates the request and passes its constraints unchanged", async () => {
   const f = await fixture();
-  const incoming = await loadWorldId("http://localhost" + f.encrypted.query);
+  const incoming = await loadIDKit("http://localhost" + f.encrypted.query);
   let serialized = "";
   const wallet = {
     listCredentials: async () => [{ issuerSchemaId: 11n, isExpired: false, expiresAt: BigInt(Math.floor(Date.now()/1000)+3600), genesisIssuedAt: 0n }],
@@ -137,7 +137,7 @@ test("connector defaults to wld and rejects unknown or repeated types", async ()
   const { encrypted } = await fixture();
   const href = "http://localhost/verify" + encrypted.query;
   expect(parseConnector(href)?.type).toBe("wld");
-  expect((await loadWorldId(href + "&t=wld")).type).toBe("wld");
+  expect((await loadIDKit(href + "&t=wld")).type).toBe("wld");
   for (const suffix of ["&t=", "&t=other", "&t=deepface&t=wld", "&t=deepface&return_to=zoom"]) {
     expect(() => parseConnector(href + suffix)).toThrow();
   }

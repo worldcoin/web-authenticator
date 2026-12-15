@@ -2,9 +2,9 @@ import { openBridge } from './bridge'
 import { parseConnector, STAGING_BRIDGE } from './connector'
 import { loadDeepFaceRequest, type DeepFaceRequest } from './deep-face-request'
 import { currentProtocolEnvironment } from './environment'
-import { loadWorldIdRequest, type WorldIdRequest } from './incoming-request'
+import { loadIDKitRequest, type IDKitRequest } from './idkit-request'
 
-export type IncomingRequest = WorldIdRequest | DeepFaceRequest
+export type IncomingRequest = IDKitRequest | DeepFaceRequest
 
 export async function routeRequest(
 	href: string,
@@ -24,7 +24,7 @@ export async function routeRequest(
 	progress('Request decrypted. Checking metadata and signature…')
 	switch (connector.type) {
 		case 'wld':
-			return loadWorldIdRequest(bridge, connector.returnUrl, environment, signal)
+			return loadIDKitRequest(bridge, connector.returnUrl, environment, signal)
 		case 'deepface':
 			return loadDeepFaceRequest(bridge.json, environment, signal)
 	}

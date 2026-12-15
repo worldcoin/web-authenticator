@@ -1,5 +1,5 @@
 import { abortable } from "./async";
-import { checkRequestCredentials, type WorldIdRequest } from "./incoming-request";
+import { checkRequestCredentials, type IDKitRequest } from "./idkit-request";
 import { checkExpiry, RequestExpiredError } from "./proof-request";
 import { WalletOpenError } from "./wallet-errors";
 import type { WalletKit } from "./walletkit";
@@ -10,7 +10,7 @@ const ANSWER_TIMEOUT_MS = 120_000;
 export class ProofReplayedError extends Error {}
 
 /** Answers the request: proves it with the wallet's credentials and delivers the proof to the app. */
-export async function proveAndDeliver(incoming: WorldIdRequest, wallet: WalletKit, signal: AbortSignal): Promise<void> {
+export async function proveAndDeliver(incoming: IDKitRequest, wallet: WalletKit, signal: AbortSignal): Promise<void> {
   const deadline = AbortSignal.any([signal, AbortSignal.timeout(ANSWER_TIMEOUT_MS)]);
   const proof = await createProof(incoming, wallet, deadline);
   try {
@@ -22,7 +22,7 @@ export async function proveAndDeliver(incoming: WorldIdRequest, wallet: WalletKi
   }
 }
 
-async function createProof(incoming: WorldIdRequest, wallet: WalletKit, signal: AbortSignal): Promise<string> {
+async function createProof(incoming: IDKitRequest, wallet: WalletKit, signal: AbortSignal): Promise<string> {
   if (incoming.unsupportedReason) throw new WalletOpenError(incoming.unsupportedReason);
   await revalidate(incoming, signal);
   const credentials = await checkRequestCredentials(incoming, wallet, signal);
@@ -41,7 +41,7 @@ async function createProof(incoming: WorldIdRequest, wallet: WalletKit, signal: 
 }
 
 /** The RP may have been deactivated, or the request may have expired, since the request was opened. */
-async function revalidate(incoming: WorldIdRequest, signal: AbortSignal) {
+async function revalidate(incoming: IDKitRequest, signal: AbortSignal) {
   try {
     await incoming.validate(signal);
   } catch (cause) {
