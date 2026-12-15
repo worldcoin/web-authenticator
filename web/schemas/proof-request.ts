@@ -36,8 +36,10 @@ export type SignedRequest = z.infer<typeof SignedRequestSchema>
 
 const ProofMetadata = ProofProtocol.extend(SignedRequestSchema.shape)
 
+export const AppIdSchema = z.string().regex(/^app_[0-9a-f]{32}$/i)
+
 export const PayloadMetadata = z.looseObject({
-	app_id: z.string().regex(/^app_[0-9a-f]{32}$/i),
+	app_id: AppIdSchema,
 	action: z.string().refine(value => value.length <= 1024),
 	environment: z.enum(['staging', 'sandbox', 'production']),
 	proof_request: ProofMetadata,

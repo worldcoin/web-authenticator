@@ -19,7 +19,13 @@ async function loadWorldId(href: string) {
   return request;
 }
 
-async function fixture(returnToUrl?: string, envelope?: object) {
+const proofContextBase = "https://staging-developer.worldcoin.org/api/v4/proof-context/";
+
+async function fixture({ returnToUrl, envelope, proofContext }: {
+  returnToUrl?: string;
+  envelope?: object;
+  proofContext?: (init: RequestInit) => Response | Promise<Response>;
+} = {}) {
   const { payload, registry } = await signedRequest();
   if (returnToUrl !== undefined) payload.return_to_url = returnToUrl;
   const encrypted = await encryptedRequest(envelope ?? payload);
@@ -28,6 +34,7 @@ async function fixture(returnToUrl?: string, envelope?: object) {
   const mock = spyOn(globalThis, "fetch").mockImplementation((async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input); requests.push(url);
     if (url === WORLD_CHAIN_RPC_URL) return Response.json(rpRegistryReply(String(init?.body), registry).body);
+    if (proofContext && init && url.startsWith(proofContextBase)) return proofContext(init);
     if (url.includes("/request/")) return Response.json(encrypted.body);
     if (url.includes("/response/")) {
       const wrapper = JSON.parse(String(init?.body));
@@ -89,14 +96,14 @@ test.each([
   { name: "a payload-only callback", payloadUrl: "https://app.example/done", queryUrl: undefined },
   { name: "matching callbacks", payloadUrl: "https://app.example/done", queryUrl: "https://app.example/done" },
 ])("return navigation uses only the encrypted payload with $name", async ({ payloadUrl, queryUrl }) => {
-  const f = await fixture(payloadUrl);
+  const f = await fixture({ returnToUrl: payloadUrl });
   const query = f.encrypted.query + (queryUrl ? `&return_to=${encodeURIComponent(queryUrl)}` : "");
   const incoming = await loadWorldId("http://localhost" + query);
   expect(incoming).not.toBeNull();
   expect(incoming.returnUrl).toBe(payloadUrl);
 });
 test("conflicting connector and payload callbacks reject the request", async () => {
-  const f = await fixture("https://app.example/done");
+  const f = await fixture({ returnToUrl: "https://app.example/done" });
   const query = f.encrypted.query + `&return_to=${encodeURIComponent("https://attacker.example/")}`;
   await expect(loadWorldId("http://localhost" + query)).rejects.toThrow("return URLs disagree");
 });
@@ -170,16 +177,61 @@ const legacySelfie = { identifier: "selfie", issuer_schema_id: 11 };
 test.each([true, false])("decrypts a Selfie-eligible DeepFace request with legacy image = %p", async withImage => {
   const payload = await signedDeepFaceRequest();
   if (!withImage) payload.proof_request.proof_requests.shift();
-  const f = await fixture(undefined, withImage ? {
+  const appId = payload.world_id_proof.app_id;
+  const envelope = withImage ? {
     ...payload, certificate_lifetime_seconds: 3600, account_linking: linking, request_metadata: metadata,
     challenges: [{ type: "face_image", data: legacyImage }],
     world_id_proof: { ...payload.world_id_proof, constraints: { any: [legacyOrb, legacySelfie] } },
-  } : payload);
+  } : payload;
+  const f = await fixture({ envelope, proofContext: init => {
+    expect(init).toMatchObject({ method: "POST", credentials: "omit", referrerPolicy: "no-referrer", redirect: "error", cache: "no-store" });
+    expect(JSON.parse(String(init.body))).toEqual({ environment: "staging" });
+    return Response.json({ app_id: appId, rp_id: payload.proof_request.rp_id, name: "Example" });
+  } });
   const href = "http://localhost/verify" + f.encrypted.query + "&t=deepface";
   const incoming = await routeRequest(href, signal(), () => {});
-  expect(incoming).toEqual({ type: "deepface", proof: payload.proof_request });
-  expect(f.requests).toEqual([expect.stringContaining("staging-bridge.worldcoin.org/request/"), WORLD_CHAIN_RPC_URL]);
+  expect(incoming).toEqual({ type: "deepface", appId, proof: payload.proof_request });
+  expect(f.requests).toEqual([
+    expect.stringContaining("staging-bridge.worldcoin.org/request/"), WORLD_CHAIN_RPC_URL, proofContextBase + appId,
+  ]);
   expect(f.sent).toEqual([]);
+});
+
+test.each([
+  ["another app", { app_id: `app_${"2".repeat(32)}` }],
+  ["another RP", { rp_id: "rp_0000000000000002" }],
+] as const)("DeepFace rejects a valid signature when the Portal returns %s", async (_, change) => {
+  const envelope = await signedDeepFaceRequest();
+  const f = await fixture({ envelope, proofContext: () => Response.json({
+    app_id: envelope.world_id_proof.app_id, rp_id: envelope.proof_request.rp_id, ...change,
+  }) });
+  await expect(routeRequest("http://localhost/verify" + f.encrypted.query + "&t=deepface", signal(), () => {}))
+    .rejects.toThrow("app and registered RP do not match");
+  expect(f.sent).toEqual([]);
+});
+
+test.each([
+  ["unregistered", () => new Response(null, { status: 400 }), "HTTP 400"],
+  ["unavailable", () => new Response(null, { status: 503 }), "HTTP 503"],
+  ["timed out", () => { throw new DOMException("lookup timed out", "TimeoutError"); }, "lookup timed out"],
+  ["missing RP", () => Response.json({ app_id: `app_${"1".repeat(32)}` }), "invalid proof context"],
+  ["oversized", () => Response.json({ name: "x".repeat(16384) }), "size limit"],
+] as const)("DeepFace fails closed when the proof context is %s", async (_, proofContext, message) => {
+  const f = await fixture({ envelope: await signedDeepFaceRequest(), proofContext });
+  await expect(routeRequest("http://localhost/verify" + f.encrypted.query + "&t=deepface", signal(), () => {}))
+    .rejects.toThrow(message);
+  expect(f.sent).toEqual([]);
+});
+
+test("cancelling a DeepFace request aborts its proof-context lookup", async () => {
+  const controller = new AbortController();
+  const f = await fixture({ envelope: await signedDeepFaceRequest(), proofContext: init => {
+    controller.abort(new DOMException("left the page", "AbortError"));
+    expect(init.signal?.aborted).toBe(true);
+    return Response.json({});
+  } });
+  await expect(routeRequest("http://localhost/verify" + f.encrypted.query + "&t=deepface", controller.signal, () => {}))
+    .rejects.toThrow("left the page");
 });
 
 test("DeepFace rejects mismatched envelopes, unsupported policies and challenge substitution before registry access", async () => {
@@ -192,6 +244,7 @@ test("DeepFace rejects mismatched envelopes, unsupported policies and challenge 
     { type: "wld" }, { proof_request: undefined }, { id: crypto.randomUUID() },
     { require_user_presence: true }, { challenges: [{ type: "unknown", data: {} }] },
     { world_id_proof: { ...payload.world_id_proof, signal: "different" } },
+    { world_id_proof: { ...payload.world_id_proof, app_id: "app_../invalid" } },
     ...[
       { proof_type: "uniqueness" }, { version: 2 }, { session_id: "session" }, { challenge_hash: proof.action },
       { strictness: 2 }, { return_live_capture: false }, { proof_requests: [orb] }, { proof_requests: [selfie, selfie] },
@@ -233,12 +286,13 @@ test("malformed legacy fields stop a DeepFace request before registry or image a
 
 test("DeepFace verifies the registered RP signature and OPRF key", async () => {
   const payload = await signedDeepFaceRequest();
-  const f = await fixture(undefined, payload);
+  const f = await fixture({ envelope: payload });
   const href = "http://localhost/verify" + f.encrypted.query + "&t=deepface";
   f.registry.signer = `0x${"2".repeat(40)}`;
   await expect(routeRequest(href, signal(), () => {})).rejects.toThrow("signature");
   f.registry.oprfKeyId = "0x2";
   await expect(routeRequest(href, signal(), () => {})).rejects.toThrow("OPRF key");
+  expect(f.requests.some(url => url.startsWith(proofContextBase))).toBe(false);
 });
 
 test("connector preserves unpadded keys, bridge defaults, Zoom attribution and normalized callbacks", () => {

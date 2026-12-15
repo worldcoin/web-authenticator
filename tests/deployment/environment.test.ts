@@ -10,6 +10,7 @@ function urls(environment: ProtocolEnvironment): string[] {
   return [
     config.appOrigin, config.signupServiceOrigin, config.posthogBatchUrl, ...config.connectSrc,
     ...(config.selfieEnrollment ? [config.selfieEnrollment.endpoint] : []),
+    ...(config.proofContextOrigin ? [config.proofContextOrigin] : []),
     ...(config.webChallengeOrigin ? [config.webChallengeOrigin] : []),
   ];
 }
@@ -41,6 +42,13 @@ test("only environment-neutral services are shared, and they are not staging-onl
     expect(new URL(url).protocol).toBe("https:");
     for (const environment of environments) expect(ENVIRONMENTS[environment].connectSrc).not.toContain(url);
   }
+});
+
+test("only staging allows the Developer Portal proof-context lookup", () => {
+  const origin = "https://staging-developer.worldcoin.org";
+  expect(connectSources("staging")).toContain(origin);
+  expect(connectSources("production")).not.toContain(origin);
+  expect(ENVIRONMENTS.production.proofContextOrigin).toBeNull();
 });
 
 test("each environment's CSP allows exactly its own services", () => {

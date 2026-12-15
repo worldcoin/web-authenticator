@@ -59,8 +59,8 @@ async function fixture(schema: number, available = false) {
 }
 test("a validated DeepFace request stops before the Presence flow or passkey access", async () => {
   const f = await fixture(11);
-  const { proof_request } = await signedDeepFaceRequest();
-  const load = async () => ({ type: "deepface" as const, proof: proof_request });
+  const { world_id_proof, proof_request } = await signedDeepFaceRequest();
+  const load = async () => ({ type: "deepface" as const, appId: world_id_proof.app_id, proof: proof_request });
   const view = render(<AuthenticatorAppV1 services={{ ...f.services, load }} consent={decidedConsent} />);
   expect(await view.findByRole("heading", { name: "This request isn’t supported here" })).toBeTruthy();
   expect(view.queryByRole("button", { name: "Continue" })).toBeNull();

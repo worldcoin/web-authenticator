@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { SignedRequestSchema } from './proof-request'
+import { AppIdSchema, SignedRequestSchema } from './proof-request'
 
 const BN254_SCALAR_MODULUS = 21888242871839275222246405745257275088548364400416034343698204186575808495617n
 
@@ -28,8 +28,13 @@ const DeepFaceProofRequestSchema = z.strictObject({
 })
 export type DeepFaceProofRequest = z.infer<typeof DeepFaceProofRequestSchema>
 
-// Zoom's optional legacy fields are unsigned. Validate their wire format and
-// keep only the challenge binding and V4 proof for the request handler.
+// Only the registered IDs are needed from the Developer Portal's display metadata.
+export const ProofContextSchema = z.object({
+	app_id: AppIdSchema,
+	rp_id: DeepFaceProofRequestSchema.shape.rp_id,
+})
+
+// Validate the unsigned legacy fields, keeping only the IDs needed for binding and the V4 proof.
 const FaceImageSchema = z.strictObject({
 	type: z.literal('face_image'),
 	data: z.strictObject({
@@ -72,11 +77,16 @@ export const DeepFaceEnvelopeSchema = z.strictObject({
 	request_metadata: RequestMetadataSchema.optional(),
 	certificate_lifetime_seconds: z.int().positive().optional(),
 	world_id_proof: z.strictObject({
-		app_id: z.string().min(1),
+		app_id: AppIdSchema,
 		action: z.string().min(1),
 		signal: z.string().min(1),
 		verification_level: z.literal('orb'),
 		constraints: LegacyConstraintsSchema.optional(),
 	}),
 	proof_request: DeepFaceProofRequestSchema,
-}).transform(({ id, world_id_proof, proof_request }) => ({ id, signal: world_id_proof.signal, proof: proof_request }))
+}).transform(({ id, world_id_proof, proof_request }) => ({
+	id,
+	appId: world_id_proof.app_id,
+	signal: world_id_proof.signal,
+	proof: proof_request,
+}))

@@ -16,6 +16,8 @@ export interface EnvironmentConfig {
   readonly appOrigin: string;
   /** World ID RP registry on World Chain (chain 480). */
   readonly rpRegistry: `0x${string}`;
+  /** Developer Portal for verifying an app's RP registration, where DeepFace is enabled. */
+  readonly proofContextOrigin: string | null;
   /** Signup-service origin for capture submission and credential polling. */
   readonly signupServiceOrigin: string;
   /** Public proof-verification origin that issues signed web enrollment challenges. */
@@ -61,6 +63,7 @@ export const ENVIRONMENTS: Readonly<Record<ProtocolEnvironment, EnvironmentConfi
     appOrigin: "https://authenticator.toolsforhumanity.dev",
     // Source: world-id-deploy/developer-portal/stacks/web/parameters.ts.
     rpRegistry: "0x37d2462fE7B4a07987263AAd062C6593C4f567b9",
+    proofContextOrigin: "https://staging-developer.worldcoin.org",
     signupServiceOrigin: "https://app.stage.face.worldcoin.org",
     webChallengeOrigin: "https://world-id-proof-verification-web.stage.orb.worldcoin.org",
     posthogBatchUrl: "https://app-backend.worldcoin.dev/public/v1/posthog/fuzzy-capture/batch",
@@ -82,6 +85,7 @@ export const ENVIRONMENTS: Readonly<Record<ProtocolEnvironment, EnvironmentConfi
   production: Object.freeze({
     appOrigin: "https://web.world.org",
     rpRegistry: "0xD9A213A92Bca460D56cDbBF4d775b48fB5925BbC",
+    proofContextOrigin: null,
     signupServiceOrigin: "https://app.face.worldcoin.org",
     webChallengeOrigin: null,
     posthogBatchUrl: "https://app-backend.toolsforhumanity.com/public/v1/posthog/fuzzy-capture/batch",
@@ -107,7 +111,8 @@ export function connectSources(environment: ProtocolEnvironment): readonly strin
   const endpoint = config.selfieEnrollment ? new URL(config.selfieEnrollment.endpoint) : undefined;
   const tee = endpoint ? [`${endpoint.protocol}//${endpoint.host}`] : [];
   const challenge = config.webChallengeOrigin ? [config.webChallengeOrigin] : [];
-  return [...SHARED_CONNECT_SRC, ...config.connectSrc, config.signupServiceOrigin, config.posthogBatchUrl, ...tee, ...challenge];
+  const proofContext = config.proofContextOrigin ? [config.proofContextOrigin] : [];
+  return [...SHARED_CONNECT_SRC, ...config.connectSrc, config.signupServiceOrigin, config.posthogBatchUrl, ...tee, ...challenge, ...proofContext];
 }
 
 export function parseAppEnvironment(value: unknown): ProtocolEnvironment {

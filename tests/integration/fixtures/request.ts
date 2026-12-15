@@ -30,7 +30,7 @@ export async function signedDeepFaceRequest() {
   const item = { signal: stringToHex(id), genesis_issued_at_min: null, expires_at_min: null };
   return {
     id, type: "deep_face",
-    world_id_proof: { app_id: "app_fixture", action: "meeting-check", signal: id, verification_level: "orb" },
+    world_id_proof: { app_id: `app_${"1".repeat(32)}`, action: "meeting-check", signal: id, verification_level: "orb" },
     proof_request: {
       id, version: 1, proof_type: "embedding_similarity", rp_id: "rp_0000000000000001", oprf_key_id: "0x1",
       nonce, action, created_at: now, expires_at: now + 300, signature: await signRequest(nonce, action, now, 300),

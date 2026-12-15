@@ -95,7 +95,7 @@ export async function validateSignature(request: SignedRequest, signal: AbortSig
 	checkExpiry(request)
 	const rp = await readRegisteredRp(request.rp_id, environment, AbortSignal.any([signal, AbortSignal.timeout(20000)])).catch(cause => {
 		signal.throwIfAborted()
-		logRpLookupFailure(cause, environment)
+		logRpLookupFailure(cause, environment, 'world_chain_rpc')
 		throw new Error(
 			`Could not validate this RP against the ${environment} registry. It may be unregistered, inactive, or temporarily unavailable.`,
 			{ cause }
