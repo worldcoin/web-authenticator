@@ -211,16 +211,31 @@ test.each([
 });
 
 test.each([
-  ["unregistered", () => new Response(null, { status: 400 }), "HTTP 400"],
-  ["unavailable", () => new Response(null, { status: 503 }), "HTTP 503"],
-  ["timed out", () => { throw new DOMException("lookup timed out", "TimeoutError"); }, "lookup timed out"],
-  ["missing RP", () => Response.json({ app_id: `app_${"1".repeat(32)}` }), "invalid proof context"],
-  ["oversized", () => Response.json({ name: "x".repeat(16384) }), "size limit"],
-] as const)("DeepFace fails closed when the proof context is %s", async (_, proofContext, message) => {
+  ["malformed request", () => Response.json({ code: "invalid_request", detail: "private" }, { status: 400 }), "HTTP 400", "MalformedRequest", 400],
+  ["unregistered", () => Response.json({ code: "not_registered" }, { status: 400 }), "HTTP 400", "AppNotRegistered", 400],
+  ["inactive RP", () => Response.json({ code: "rp_not_active" }, { status: 400 }), "HTTP 400", "InactiveRP", 400],
+  ["unknown rejection", () => Response.json({ code: "private" }, { status: 400 }), "HTTP 400", "RequestRejected", 400],
+  ["empty rejection", () => new Response(null, { status: 400 }), "HTTP 400", "RequestRejected", 400],
+  ["rate limited", () => new Response(null, { status: 429 }), "HTTP 429", "RateLimited", 429],
+  ["unavailable", () => new Response(null, { status: 503 }), "HTTP 503", "PortalUnavailable", 503],
+  ["server error", () => new Response(null, { status: 500 }), "HTTP 500", "PortalServerError", 500],
+  ["timed out", () => { throw new DOMException("lookup timed out", "TimeoutError"); }, "lookup timed out", "TimeoutError", undefined],
+  ["network failure", () => { throw new TypeError("private"); }, "private", "RequestFailed", undefined],
+  ["missing RP", () => Response.json({ app_id: `app_${"1".repeat(32)}` }), "invalid proof context", "InvalidProofContext", 200],
+  ["oversized", () => Response.json({ name: "x".repeat(16384) }), "size limit", "InvalidProofContext", 200],
+] as const)("DeepFace fails closed and logs a bounded category for %s", async (_, proofContext, message, name, status) => {
   const f = await fixture({ envelope: await signedDeepFaceRequest(), proofContext });
-  await expect(routeRequest("http://localhost/verify" + f.encrypted.query + "&t=deepface", signal(), () => {}))
-    .rejects.toThrow(message);
-  expect(f.sent).toEqual([]);
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await expect(routeRequest("http://localhost/verify" + f.encrypted.query + "&t=deepface", signal(), () => {}))
+      .rejects.toThrow(message);
+    expect(warn.mock.calls).toEqual([["rp_lookup_failed", {
+      dependency: "developer_portal", environment: "staging", name, ...(status === undefined ? {} : { status }),
+    }]]);
+    expect(f.sent).toEqual([]);
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 test("cancelling a DeepFace request aborts its proof-context lookup", async () => {
@@ -230,8 +245,14 @@ test("cancelling a DeepFace request aborts its proof-context lookup", async () =
     expect(init.signal?.aborted).toBe(true);
     return Response.json({});
   } });
-  await expect(routeRequest("http://localhost/verify" + f.encrypted.query + "&t=deepface", controller.signal, () => {}))
-    .rejects.toThrow("left the page");
+  const warn = spyOn(console, "warn").mockImplementation(() => {});
+  try {
+    await expect(routeRequest("http://localhost/verify" + f.encrypted.query + "&t=deepface", controller.signal, () => {}))
+      .rejects.toThrow("left the page");
+    expect(warn).not.toHaveBeenCalled();
+  } finally {
+    warn.mockRestore();
+  }
 });
 
 test("DeepFace rejects mismatched envelopes, unsupported policies and challenge substitution before registry access", async () => {

@@ -34,6 +34,10 @@ export const ProofContextSchema = z.object({
 	rp_id: DeepFaceProofRequestSchema.shape.rp_id,
 })
 
+export const ProofContextRejectionSchema = z.object({
+	code: z.enum(['invalid_request', 'invalid_json', 'validation_error', 'not_registered', 'rp_not_active']),
+})
+
 // Validate the unsigned legacy fields, keeping only the IDs needed for binding and the V4 proof.
 const FaceImageSchema = z.strictObject({
 	type: z.literal('face_image'),

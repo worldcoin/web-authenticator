@@ -32,14 +32,24 @@ export function logPoseGuardEvent(
 	else console.info(event, fields)
 }
 
-/** Report dependency failures without request material or raw error messages. */
-export function logRpLookupFailure(error: unknown, environment: string, dependency: 'world_chain_rpc' | 'developer_portal') {
+/** The RP registry read failed after its retries, or the RP is not active. Names only: no request material. */
+export function logRpLookupFailure(error: unknown, environment: string) {
 	const cause = error instanceof Error && error.cause instanceof Error ? error.cause.name : undefined
 	console.warn('rp_lookup_failed', {
-		dependency,
+		dependency: 'world_chain_rpc',
 		environment,
 		name: error instanceof Error ? error.name : 'unknown_error',
 		...(cause ? { cause } : {}),
+	})
+}
+
+export type ProofContextFailure =
+	| 'MalformedRequest' | 'AppNotRegistered' | 'InactiveRP' | 'RequestRejected' | 'RateLimited'
+	| 'PortalUnavailable' | 'PortalServerError' | 'UnexpectedStatus' | 'InvalidProofContext' | 'TimeoutError' | 'RequestFailed'
+
+export function logProofContextFailure(environment: string, name: ProofContextFailure, status?: number) {
+	console.warn('rp_lookup_failed', {
+		dependency: 'developer_portal', environment, name, ...(status === undefined ? {} : { status }),
 	})
 }
 
