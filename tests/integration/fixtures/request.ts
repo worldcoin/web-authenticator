@@ -16,7 +16,7 @@ export async function signedRequest(schema = 11, { age = 0, ttl = 600 } = {}) {
     app_id: `app_${"0".repeat(32)}`, action: actionLabel, environment: "staging",
     proof_request: { id: "test-request", version: 1, proof_type: "uniqueness", rp_id: "rp_1", oprf_key_id: "0x1", nonce,
       created_at: now, expires_at: now + ttl, action, session_id: null, signature: await signRequest(nonce, action, now, ttl),
-      proof_requests: [{ identifier: "credential", issuer_schema_id: schema }], constraints: "credential" },
+      proof_requests: [{ identifier: "credential", issuer_schema_id: schema }], constraints: { all: ["credential"] } },
   };
   return { payload, registry: { signer: signer.address, oprfKeyId: "0x1", active: true } };
 }

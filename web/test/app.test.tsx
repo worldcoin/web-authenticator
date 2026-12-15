@@ -75,7 +75,7 @@ test("unsupported presence requirements stop before passkey setup", async () => 
   expect(view.queryByRole("button", { name: "Start check" })).toBeNull();
 });
 
-test("request intro names the RP and discloses what is shared only after validation", async () => {
+test("request intro keeps Presence disclosures visible and names the RP only after validation", async () => {
   const f = await fixture(11); let opened = 0; let resolve!: (request: WorldIdRequest) => void;
   f.services.load = () => new Promise(done => { resolve = done; });
   const open = f.services.open; f.services.open = async (...args) => { opened++; return open(...args); };
@@ -85,14 +85,13 @@ test("request intro names the RP and discloses what is shared only after validat
   await view.findByRole("heading", { name: "Request from an app" });
   expect(window.location.search).toBe("");
   expect(view.queryByText("rp_1")).toBeNull();
-  expect(view.queryByText(/Confirm you’re a real person/)).toBeNull();
-  expect(view.queryByText("App will receive")).toBeNull();
-  expect(view.queryByText("Your selfie")).toBeNull();
+  expect(view.getByRole("heading", { name: "For standard Presence checks" })).toBeTruthy();
+  const selfie = view.getByText("Your selfie");
   expect((view.getByRole("button", { name: "Verifying request…" }) as HTMLButtonElement).disabled).toBe(true);
   resolve(f.incoming);
   expect(await view.findByRole("heading", { name: "Request from rp_1" })).toBeTruthy();
   expect(view.getByRole("heading", { name: "App will receive" })).toBeTruthy();
-  expect(view.getByText("Your selfie")).toBeTruthy();
+  expect(view.getByText("Your selfie")).toBe(selfie);
   fireEvent.click(view.getByRole("button", { name: "Continue" }));
   expect(await view.findByRole("region", { name: "Presence Check capture" })).toBeTruthy();
   expect(opened).toBe(0);
