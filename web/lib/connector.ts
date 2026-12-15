@@ -1,5 +1,14 @@
-export const BRIDGE_ORIGINS = ['https://bridge.worldcoin.org', 'https://staging-bridge.worldcoin.org']
-export type Connector = { requestId: string; key: Uint8Array<ArrayBuffer>; bridgeUrl: string; returnUrl?: string }
+import type { z } from 'zod'
+import { ConnectorParamsSchema, ReturnUrlSchema } from '../schemas/connector'
+
+const ConnectorSchema = ConnectorParamsSchema.transform(({ t, i, k, b, return_to }) => ({
+	type: t,
+	requestId: i,
+	key: decodeBase64(k, 32),
+	bridgeUrl: b,
+	returnUrl: return_to,
+}))
+export type Connector = z.infer<typeof ConnectorSchema>
 
 export function decodeBase64(value: unknown, maxBytes: number): Uint8Array<ArrayBuffer> {
 	if (
@@ -19,43 +28,18 @@ export function decodeBase64(value: unknown, maxBytes: number): Uint8Array<Array
 }
 export function returnUrl(value: string | null | undefined): string | undefined {
 	if (!value) return undefined
-	if (value.length > 2048) throw new Error('Return URL is too long.')
-	let url: URL
-	try {
-		url = new URL(value)
-	} catch {
-		throw new Error('Invalid return URL.')
-	}
-	if (
-		url.username ||
-		url.password ||
-		!(
-			url.protocol === 'https:' ||
-			(url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname))
-		)
-	)
-		throw new Error('Return URL must use HTTPS or HTTP localhost.')
-	return url.href
+	const parsed = ReturnUrlSchema.safeParse(value)
+	if (!parsed.success) throw new Error('Invalid return URL.')
+	return parsed.data
 }
-export function hasConnector(href: string): boolean {
-	const params = new URL(href).searchParams
-	return params.has('i') || params.has('k')
-}
+
 export function parseConnector(href: string): Connector | null {
 	const params = new URL(href).searchParams
 	if (!params.has('i') && !params.has('k')) return null
-	for (const name of ['i', 'k', 'b', 't', 'return_to'])
+	for (const name of Object.keys(ConnectorParamsSchema.shape))
 		if (params.getAll(name).length > 1) throw new Error('Duplicate connector parameters.')
-	const requestId = params.get('i') ?? ''
-	if (
-		!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(requestId) ||
-		(params.has('t') && params.get('t') !== 'wld')
-	)
-		throw new Error('Invalid World ID connector link.')
-	const key = decodeBase64(params.get('k'), 32)
-	if (key.byteLength !== 32) throw new Error('The connector needs a 32-byte bridge key.')
-	const bridgeUrl = (params.get('b') || BRIDGE_ORIGINS[0]).replace(/\/$/, '')
-	if (!BRIDGE_ORIGINS.includes(bridgeUrl))
-		throw new Error('This authenticator only accepts the official World ID bridges.')
-	return { requestId, key, bridgeUrl, returnUrl: returnUrl(params.get('return_to')) }
+
+	const parsed = ConnectorSchema.safeParse(Object.fromEntries(params))
+	if (!parsed.success) throw new Error('Invalid World ID connector link.')
+	return parsed.data
 }
