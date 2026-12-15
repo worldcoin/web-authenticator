@@ -1,16 +1,16 @@
 import type { z } from 'zod'
-import { ConnectorParams, ReturnUrl } from '../schemas/connector'
+import { ConnectorParamsSchema, ReturnUrlSchema } from '../schemas/connector'
 
 export { BRIDGE_ORIGINS, STAGING_BRIDGE } from '../schemas/connector'
 
-const Connector = ConnectorParams.transform(({ t, i, k, b, return_to }) => ({
+const ConnectorSchema = ConnectorParamsSchema.transform(({ t, i, k, b, return_to }) => ({
 	type: t,
 	requestId: i,
 	key: decodeBase64(k, 32),
 	bridgeUrl: b,
 	returnUrl: return_to,
 }))
-export type Connector = z.infer<typeof Connector>
+export type Connector = z.infer<typeof ConnectorSchema>
 
 export function decodeBase64(value: unknown, maxBytes: number): Uint8Array<ArrayBuffer> {
 	if (
@@ -30,7 +30,7 @@ export function decodeBase64(value: unknown, maxBytes: number): Uint8Array<Array
 }
 export function returnUrl(value: string | null | undefined): string | undefined {
 	if (!value) return undefined
-	const parsed = ReturnUrl.safeParse(value)
+	const parsed = ReturnUrlSchema.safeParse(value)
 	if (!parsed.success) throw new Error('Invalid return URL.')
 	return parsed.data
 }
@@ -41,10 +41,10 @@ export function hasConnector(href: string): boolean {
 export function parseConnector(href: string): Connector | null {
 	const params = new URL(href).searchParams
 	if (!params.has('i') && !params.has('k')) return null
-	for (const name of Object.keys(ConnectorParams.shape))
+	for (const name of Object.keys(ConnectorParamsSchema.shape))
 		if (params.getAll(name).length > 1) throw new Error('Duplicate connector parameters.')
 
-	const parsed = Connector.safeParse(Object.fromEntries(params))
+	const parsed = ConnectorSchema.safeParse(Object.fromEntries(params))
 	if (!parsed.success) throw new Error('Invalid World ID connector link.')
 	return parsed.data
 }

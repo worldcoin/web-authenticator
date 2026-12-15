@@ -2,7 +2,7 @@ import type { Page } from "@playwright/test";
 import { encodeFunctionResult, keccak256, parseAbi, stringToHex, hexToBytes, zeroAddress, type Hex } from "viem";
 import { privateKeyToAccount } from "viem/accounts";
 import { WORLD_CHAIN_RPC_URL } from "../../../config/environment";
-import type { DeepFaceProof } from "../../../web/schemas/deep-face";
+import type { DeepFaceProofRequest } from "../../../web/schemas/deep-face";
 import type { Payload } from "../../../web/schemas/proof-request";
 
 // Public, deterministic test-only signing key. Never used against an actual registry.
@@ -39,7 +39,7 @@ export async function signedDeepFaceRequest() {
         { identifier: "poh", issuer_schema_id: 1, ...item },
         { identifier: "selfie", issuer_schema_id: 11, ...item },
       ],
-    } satisfies DeepFaceProof,
+    } satisfies DeepFaceProofRequest,
   };
 }
 

@@ -1,11 +1,11 @@
 import { concatHex, keccak256, stringToHex } from 'viem'
 import type { ProtocolEnvironment } from '../../config/environment'
-import { DeepFaceEnvelope, type DeepFaceProof } from '../schemas/deep-face'
+import { DeepFaceEnvelopeSchema, type DeepFaceProofRequest } from '../schemas/deep-face'
 import { parseRequestJson, validateSignature } from './proof-request'
 
 export type DeepFaceRequest = {
 	type: 'deepface'
-	proof: DeepFaceProof
+	proof: DeepFaceProofRequest
 }
 
 export async function loadDeepFaceRequest(
@@ -13,7 +13,7 @@ export async function loadDeepFaceRequest(
 	environment: ProtocolEnvironment,
 	signal: AbortSignal
 ): Promise<DeepFaceRequest> {
-	const parsed = DeepFaceEnvelope.safeParse(parseRequestJson(json))
+	const parsed = DeepFaceEnvelopeSchema.safeParse(parseRequestJson(json))
 	if (!parsed.success) throw new Error('Invalid or unsupported DeepFace request.')
 	const { id, signal: legacySignal, proof } = parsed.data
 	const challengeSignal = stringToHex(id)

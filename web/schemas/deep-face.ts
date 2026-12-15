@@ -1,33 +1,36 @@
 import { z } from 'zod'
-import { SignedRequest } from './proof-request'
+import { SignedRequestSchema } from './proof-request'
 
 const BN254_SCALAR_MODULUS = 21888242871839275222246405745257275088548364400416034343698204186575808495617n
 
-const credential = z.strictObject({
+const CredentialSchema = z.strictObject({
 	signal: z.string(),
 	genesis_issued_at_min: z.null().optional(),
 	expires_at_min: z.null().optional(),
 })
-const orb = credential.extend({ identifier: z.literal('poh'), issuer_schema_id: z.literal(1) })
-const selfie = credential.extend({ identifier: z.literal('selfie'), issuer_schema_id: z.literal(11) })
+const OrbCredentialSchema = CredentialSchema.extend({ identifier: z.literal('poh'), issuer_schema_id: z.literal(1) })
+const SelfieCredentialSchema = CredentialSchema.extend({ identifier: z.literal('selfie'), issuer_schema_id: z.literal(11) })
 
 // Zoom's two-way WIP-202 request. The signature covers version, nonce, timestamps and action.
-const DeepFaceProof = z.strictObject({
-	...SignedRequest.shape,
+const DeepFaceProofRequestSchema = z.strictObject({
+	...SignedRequestSchema.shape,
 	version: z.literal(1),
 	proof_type: z.literal('embedding_similarity'),
 	rp_id: z.string().regex(/^rp_[0-9a-f]{16}$/),
-	nonce: SignedRequest.shape.nonce.refine(value => BigInt(value) < BN254_SCALAR_MODULUS),
+	nonce: SignedRequestSchema.shape.nonce.refine(value => BigInt(value) < BN254_SCALAR_MODULUS),
 	session_id: z.null().optional(),
 	strictness: z.literal(1),
 	return_live_capture: z.literal(true),
-	proof_requests: z.union([z.tuple([selfie]), z.tuple([orb, selfie])]),
+	proof_requests: z.union([
+		z.tuple([SelfieCredentialSchema]),
+		z.tuple([OrbCredentialSchema, SelfieCredentialSchema]),
+	]),
 })
-export type DeepFaceProof = z.infer<typeof DeepFaceProof>
+export type DeepFaceProofRequest = z.infer<typeof DeepFaceProofRequestSchema>
 
 // Zoom's optional legacy fields are unsigned. Validate their wire format and
 // keep only the challenge binding and V4 proof for the request handler.
-const FaceImage = z.strictObject({
+const FaceImageSchema = z.strictObject({
 	type: z.literal('face_image'),
 	data: z.strictObject({
 		image_url: z.url(),
@@ -40,19 +43,19 @@ const FaceImage = z.strictObject({
 	}),
 })
 
-const AccountLinking = z.strictObject({
+const AccountLinkingSchema = z.strictObject({
 	version: z.literal(1),
 	token: z.string().regex(/^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/),
 	expires_at: z.iso.datetime(),
 })
 
-const RequestMetadata = z.strictObject({
+const RequestMetadataSchema = z.strictObject({
 	created_at: z.iso.datetime(),
 	expires_at: z.iso.datetime(),
 	device_name: z.string().trim().min(1).max(64).optional(),
 }).refine(metadata => Date.parse(metadata.expires_at) > Date.parse(metadata.created_at))
 
-const LegacyConstraints = z.strictObject({
+const LegacyConstraintsSchema = z.strictObject({
 	any: z.array(z.strictObject({
 		identifier: z.string().min(1),
 		issuer_schema_id: z.union([z.literal(1), z.literal(11)]),
@@ -61,19 +64,19 @@ const LegacyConstraints = z.strictObject({
 		.refine(items => items.some(item => item.issuer_schema_id === 1)),
 })
 
-export const DeepFaceEnvelope = z.strictObject({
+export const DeepFaceEnvelopeSchema = z.strictObject({
 	type: z.literal('deep_face'),
 	id: z.uuid(),
-	challenges: z.tuple([FaceImage]).optional(),
-	account_linking: AccountLinking.optional(),
-	request_metadata: RequestMetadata.optional(),
+	challenges: z.tuple([FaceImageSchema]).optional(),
+	account_linking: AccountLinkingSchema.optional(),
+	request_metadata: RequestMetadataSchema.optional(),
 	certificate_lifetime_seconds: z.int().positive().optional(),
 	world_id_proof: z.strictObject({
 		app_id: z.string().min(1),
 		action: z.string().min(1),
 		signal: z.string().min(1),
 		verification_level: z.literal('orb'),
-		constraints: LegacyConstraints.optional(),
+		constraints: LegacyConstraintsSchema.optional(),
 	}),
-	proof_request: DeepFaceProof,
+	proof_request: DeepFaceProofRequestSchema,
 }).transform(({ id, world_id_proof, proof_request }) => ({ id, signal: world_id_proof.signal, proof: proof_request }))

@@ -21,7 +21,7 @@ export const ProofProtocol = z.looseObject({
 	session_id: z.null().optional(),
 })
 
-export const SignedRequest = z.object({
+export const SignedRequestSchema = z.object({
 	id: z.string().refine(value => value.length > 0 && value.length <= 128),
 	rp_id: z.string().regex(/^rp_[0-9a-f]{1,16}$/i),
 	oprf_key_id: z.string().regex(/^0x[0-9a-f]{1,40}$/i),
@@ -32,9 +32,9 @@ export const SignedRequest = z.object({
 	action: fixedHex(32),
 })
 
-export type SignedRequest = z.infer<typeof SignedRequest>
+export type SignedRequest = z.infer<typeof SignedRequestSchema>
 
-const ProofMetadata = ProofProtocol.extend(SignedRequest.shape)
+const ProofMetadata = ProofProtocol.extend(SignedRequestSchema.shape)
 
 export const PayloadMetadata = z.looseObject({
 	app_id: z.string().regex(/^app_[0-9a-f]{32}$/i),
