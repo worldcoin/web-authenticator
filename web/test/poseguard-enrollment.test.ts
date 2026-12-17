@@ -17,6 +17,10 @@ const prompt: PoseGuardPrompt = {
   captureTimeoutMs: 10_000,
 };
 
+async function selfieCustodyRecipient() {
+  return { salt: new Uint8Array(32), publicKey: new Uint8Array(32) };
+}
+
 function fixtureIssuer(origin: string | URL = "https://signup.test"): PresenceIssuer {
   return {
     policy: { endpoint: "wss://tee.test", releases: [] },
@@ -221,7 +225,7 @@ test("submits the attested capture once, resumes from the matching receipt and s
   const bundle = {
     fields: capture.fields.map(field => ({ ...field })),
     attestationHeader: capture.attestation_header,
-    encryptedCustody: Uint8Array.of(10, 11),
+    encryptedCustody: new Uint8Array(64).fill(11),
   };
   let puts = 0;
   let polls = 0;
@@ -263,6 +267,7 @@ test("submits the attested capture once, resumes from the matching receipt and s
   });
   try {
     const wallet = {
+      selfieCustodyRecipient,
       async prepareCredential(schema: bigint) {
         expect(schema).toBe(11n);
         return { sub: "0x1f", blindingFactor: "0x2f" };
@@ -271,7 +276,8 @@ test("submits the attested capture once, resumes from the matching receipt and s
         expect(args).toEqual([ENROLLMENT_NONCE, WEB_ENROLLMENT_CONTEXT, "0x2f", "0x1f"]);
         return proof;
       },
-      async storeCredential(bytes: Uint8Array, factor: string, _now: unknown, schema: bigint) {
+      async storeCredential(bytes: Uint8Array, factor: string, _now: unknown, schema: bigint, custody: unknown) {
+        expect(custody).toEqual({ salt: new Uint8Array(32), sealed: new Uint8Array(64).fill(11) });
         expect([...bytes]).toEqual([1, 2]);
         expect(factor).toBe("0x2f");
         expect(schema).toBe(11n);
@@ -315,7 +321,7 @@ test("submits the attested capture once, resumes from the matching receipt and s
     const file = submitted.body?.get("world_id_ownership_proof") as File;
     expect(new Uint8Array(await file.arrayBuffer())).toEqual(Uint8Array.of(0xa1, 0x01, 0x80));
     expect(proof).toEqual(new Uint8Array(3));
-    expect(bundle.encryptedCustody).toEqual(new Uint8Array(2));
+    expect(bundle.encryptedCustody).toEqual(new Uint8Array(64));
   } finally {
     await server.stop(true);
   }
@@ -345,6 +351,7 @@ test.each([
   });
   try {
     const wallet = {
+      selfieCustodyRecipient,
       async prepareCredential() { return { sub: "0x1f", blindingFactor: "0x2f" }; },
       async proveCredentialSub() { return Uint8Array.of(0xa0); },
       async storeCredential() { stored++; },
@@ -354,7 +361,7 @@ test.each([
         return { status: "success", enrollment: {
           fields: capture.fields.map(field => ({ ...field })),
           attestationHeader: capture.attestation_header,
-          encryptedCustody: Uint8Array.of(10, 11),
+          encryptedCustody: new Uint8Array(64).fill(11),
         } } as const;
       },
     };
@@ -405,13 +412,14 @@ test.each(["succeeds", "fails"] as const)("resumes a credential save that %s aft
   });
   try {
     const wallet = {
+      selfieCustodyRecipient,
       async prepareCredential() { return { sub: "0x1f", blindingFactor: "0x2f" }; },
       async proveCredentialSub() { return Uint8Array.of(0xa0); },
       async enrollSelfieWithPoseGuard(_config: string, _sub: string, _key: Uint8Array, capturePose: PoseGuardCapture, signal: AbortSignal) {
         await capturePose(prompt, signal);
         return {
           status: "success",
-          enrollment: { fields: capture.fields, attestationHeader: capture.attestation_header, encryptedCustody: Uint8Array.of(1) },
+          enrollment: { fields: capture.fields, attestationHeader: capture.attestation_header, encryptedCustody: new Uint8Array(64) },
         } as const;
       },
       async storeCredential(bytes: Uint8Array) {
@@ -461,6 +469,7 @@ test.each([
   });
   let preparations = 0;
   const wallet = {
+    selfieCustodyRecipient,
     async prepareCredential() {
       if (++preparations === syncsOn) return { sub: "0x1", blindingFactor: "0x2" };
       throw error;
@@ -492,6 +501,7 @@ test.each(["challenge first", "subject first"] as const)("gates proof and camera
   const steps: string[] = [];
   const stop = new Error("TEE start observed");
   const wallet = {
+    selfieCustodyRecipient,
     async prepareCredential() { steps.push("subject"); return subject.promise; },
     async proveCredentialSub(...args: string[]) {
       expect(args).toEqual([ENROLLMENT_NONCE, WEB_ENROLLMENT_CONTEXT, "0x22", "0x11"]);
@@ -552,6 +562,7 @@ test.each(["proof fails", "capture cancelled"] as const)("closes the camera and 
   const stop = new Error("Setup stopped");
   let teeCalls = 0;
   const wallet = {
+    selfieCustodyRecipient,
     async prepareCredential() { return { sub: "0x11", blindingFactor: "0x22" }; },
     async proveCredentialSub() { proving.resolve(); return proof.promise; },
     async enrollSelfieWithPoseGuard() { teeCalls++; },
@@ -594,6 +605,7 @@ test.each([
   const camera = cameraFrames();
   const signal = new AbortController().signal;
   const wallet = {
+    selfieCustodyRecipient,
     async prepareCredential() { return { sub: "0x1f", blindingFactor: "0x2f" }; },
     async proveCredentialSub() { return Uint8Array.of(0xa0); },
     async enrollSelfieWithPoseGuard(_config: string, _sub: string, _key: Uint8Array, capture: PoseGuardCapture, signal: AbortSignal) {

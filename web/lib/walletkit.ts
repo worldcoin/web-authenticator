@@ -1,3 +1,4 @@
+import type { SelfiePackage, SelfieCustody } from "./selfie-custody"
 import { isCanonicalSubject } from './enrollment-contract'
 import { logIndexerRegionFallback } from './flow-logging'
 import type { WalletRegion } from "../../config/environment";
@@ -35,8 +36,11 @@ export class WalletKit {
 		private readonly store: CredentialStore,
 		private readonly environment: InitializeOptions['environment'],
 		private region: InitializeOptions['region'],
-		private readonly tenure?: WalletTenure
-	) {}
+		private readonly tenure?: WalletTenure,
+		private custody?: SelfieCustody
+	) {
+		tenure?.lost.addEventListener("abort", () => { this.custody = undefined }, { once: true })
+	}
 
 	/** Aborts when another tab takes the wallet; the worker is already stopped by then. */
 	get takenOver(): AbortSignal | undefined {
@@ -49,11 +53,13 @@ export class WalletKit {
 	}
 
 	terminate() {
+		this.custody = undefined
 		this.client.terminate()
 		this.tenure?.release()
 	}
 
 	async close() {
+		this.custody = undefined
 		try {
 			await this.client.close()
 		} finally {
@@ -125,9 +131,40 @@ export class WalletKit {
 		return this.store.listCredentials(undefined, now)
 	}
 
-	deleteCredential(id: bigint) {
+	async deleteCredential(id: bigint) {
 		this.currentAuthenticator()
-		return this.store.deleteCredential(id)
+		const custody = this.custody
+		await this.store.deleteCredential(id)
+		await custody?.remove(id)
+	}
+
+	selfieCustodyRecipient() {
+		if (!this.custody) throw new Error('Selfie custody is locked')
+		return this.custody.recipient()
+	}
+
+	async openSelfieCustody(now = nowSeconds()) {
+		this.currentAuthenticator()
+		if (!this.custody) throw new Error('Selfie custody is locked')
+		// WalletKit orders both lookups by credential version and skips expired rows on fetch.
+		const record = (await this.store.listCredentials(11n, now)).find(item => !item.isExpired)
+		if (!record) return
+		const credential = await this.store.fetchCredential(11n, now)
+		if (!credential) return
+		let bytes: Uint8Array | undefined
+		try {
+			bytes = await credential.toBytes()
+			if (!this.custody) throw new Error('Selfie custody is locked')
+			const archive = await this.custody.open(record.credentialId, bytes)
+			if (!this.custody) {
+				archive?.fill(0)
+				throw new Error('Selfie custody is locked')
+			}
+			return archive
+		} finally {
+			bytes?.fill(0)
+			credential.free()
+		}
 	}
 
 	async prepareCredential(issuerSchemaId: bigint) {
@@ -168,7 +205,7 @@ export class WalletKit {
 		}
 	}
 
-	async storeCredential(serialized: Uint8Array, factor: string, now = nowSeconds(), expectedSchema?: bigint) {
+	async storeCredential(serialized: Uint8Array, factor: string, now = nowSeconds(), expectedSchema?: bigint, custody?: SelfiePackage) {
 		const authenticator = this.currentAuthenticator()
 		const credential = await this.client.Credential.fromBytes(serialized)
 		let blindingFactor: FieldElement | undefined
@@ -185,6 +222,8 @@ export class WalletKit {
 			if (expectedSchema !== undefined && issuerSchemaId !== expectedSchema) {
 				throw new Error('The issuer returned an unexpected credential schema')
 			}
+			const packages = this.custody
+			if (custody && (issuerSchemaId !== 11n || !packages)) throw new Error('Cannot store selfie custody')
 			const credentialId = await this.store.storeCredential(
 				credential,
 				blindingFactor,
@@ -192,6 +231,19 @@ export class WalletKit {
 				undefined,
 				now
 			)
+			if (custody && packages) {
+				let bytes: Uint8Array | undefined
+				try {
+					bytes = await credential.toBytes()
+					await packages.save(credentialId, bytes, custody)
+				} catch (error) {
+					// Retrying issuance must not leave an extra credential without its PCP.
+					await this.store.deleteCredential(credentialId)
+					throw error
+				} finally {
+					bytes?.fill(0)
+				}
+			}
 			return { credentialId, issuerSchemaId }
 		} finally {
 			actualSub?.free()

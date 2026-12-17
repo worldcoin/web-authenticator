@@ -1,3 +1,4 @@
+import { SelfieCustody } from "./selfie-custody";
 import { logFlowStep } from './flow-logging';
 import { currentProtocolEnvironment } from './environment';
 import { parseLegacyProfile } from './legacy-profile';
@@ -36,6 +37,7 @@ export interface WalletProfile {
 export interface WalletSession {
   readonly client: WalletKit;
   readonly store: CredentialStore;
+  readonly custody: SelfieCustody;
   /** This tab's hold on the wallet; another tab taking it terminates `client`. */
   readonly tenure: WalletTenure;
 }
@@ -107,7 +109,7 @@ export async function openRequestWallet(signal: AbortSignal, progress: (message:
   // Keep the existing lock and seed ownership until activation settles, without
   // blocking camera startup or copying the seed into a second lifetime.
   const operation = openWithPasskey(AbortSignal.any([signal, controller.signal]), async (session, seed, credentialId, deadline, registerIfMissing) => {
-    account = new AccountWallet(session.client, session.store, currentProtocolEnvironment(), deviceWalletRegion(), session.tenure);
+    account = new AccountWallet(session.client, session.store, currentProtocolEnvironment(), deviceWalletRegion(), session.tenure, session.custody);
     resolveOpened({
       ready,
       takenOver: session.tenure.lost,
@@ -135,7 +137,7 @@ export async function openRequestWallet(signal: AbortSignal, progress: (message:
 export async function openAuthenticator(signal: AbortSignal, progress: (message: string) => void, mode: WalletOpenMode = "either"): Promise<AccountWallet> {
   let account: AccountWallet | undefined;
   await openWithPasskey(signal, async (session, seed, credentialId, deadline, registerIfMissing) => {
-    account = new AccountWallet(session.client, session.store, currentProtocolEnvironment(), deviceWalletRegion(), session.tenure);
+    account = new AccountWallet(session.client, session.store, currentProtocolEnvironment(), deviceWalletRegion(), session.tenure, session.custody);
     await openOrRegisterAuthenticator(account, seed, credentialId, deadline, progress, registerIfMissing);
   }, mode);
   if (!account) throw new WalletOpenError("The authenticator could not be opened.");
@@ -284,9 +286,10 @@ async function openWalletUnderLock(signal: AbortSignal, activate: Activate | und
       await pause(DISPLACED_RETRY_MS, opening.signal);
       return initializeWalletKitWithWasm(engine.wasm, opening.signal);
     });
-    const storageKeys = await client.StorageKeys.fromBytes(keys.databaseKey);
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", useLegacy && legacy ? new TextEncoder().encode(legacy.originalCredentialId) : actualId));
     const root = Array.from(digest, b => b.toString(16).padStart(2, "0")).join("");
+    const custody = await SelfieCustody.unlock(keys.databaseKey, root);
+    const storageKeys = await client.StorageKeys.fromBytes(keys.databaseKey);
     const paths = await client.StoragePaths.fromRoot(`/walletkit/${useLegacy ? "passkey-" : ""}${root}`);
     let store: CredentialStore;
     try {
@@ -298,10 +301,10 @@ async function openWalletUnderLock(signal: AbortSignal, activate: Activate | und
     }
     signal.throwIfAborted();
     opening.signal.throwIfAborted();
-    if (activate) await abortable(activate({ client, store, tenure: claimed }, keys.seed, selectedProfile.credentialId, opening.signal, !discovering), opening.signal);
+    if (activate) await abortable(activate({ client, store, custody, tenure: claimed }, keys.seed, selectedProfile.credentialId, opening.signal, !discovering), opening.signal);
     // Only retain a discovered profile after its account has actually opened.
     if (discovering) window.localStorage.setItem(PROFILE_KEY, JSON.stringify(selectedProfile));
-    return { client, store, tenure: claimed };
+    return { client, store, custody, tenure: claimed };
   } catch (error) {
     client?.terminate();
     tenure?.release();

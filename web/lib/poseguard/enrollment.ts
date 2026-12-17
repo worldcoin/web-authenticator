@@ -1,3 +1,4 @@
+import { validateSealedPackage, type SelfiePackage } from "../selfie-custody";
 import type { SelfieCaptureFailure } from "@worldcoin/walletkit-web";
 import {
   ENVIRONMENTS,
@@ -158,7 +159,7 @@ export function createPresenceEnrollment(
   prepareCamera = preparePoseGuardCamera,
   indexerSyncDelays = INDEXER_SYNC_DELAYS_MS,
 ): PresenceEnrollment {
-  let submitted: { receipt: EnrollmentReceipt; factor: string } | undefined;
+  let submitted: { receipt: EnrollmentReceipt; factor: string; custody: SelfiePackage } | undefined;
   // The issuer's final answer for `submitted`: it issues nothing for a duplicate face.
   let duplicate = false;
   let saved = false;
@@ -181,7 +182,7 @@ export function createPresenceEnrollment(
         return await waitForSave(savePromise, signal);
       }
       if (!submitted) {
-        const { capture, blindingFactor, authorization } = await capturePoseGuard(
+        const { capture, custody, blindingFactor, authorization } = await capturePoseGuard(
           wallet, issuer, video, signal, update, prepareCamera, indexerSyncDelays,
         );
         try {
@@ -190,10 +191,10 @@ export function createPresenceEnrollment(
           const receipt = await logPoseGuardStep("signup_submit", () =>
             submitEnrollment(capture, authorization, signupOptions, receipt => {
               // Keep the capture ID even if the server accepted the PUT and the response was lost.
-              submitted = { receipt, factor: blindingFactor };
+              submitted = { receipt, factor: blindingFactor, custody };
             }),
           );
-          submitted = { receipt, factor: blindingFactor };
+          submitted = { receipt, factor: blindingFactor, custody };
         } catch (error) {
           const status = error instanceof SignupServiceError ? error.status : undefined;
           const rejected = status !== undefined && status >= 400 && status < 500 && status !== 408;
@@ -202,16 +203,18 @@ export function createPresenceEnrollment(
           }
           throw error;
         } finally {
+          if (!submitted) custody.sealed.fill(0);
           authorization.proofCbor.fill(0);
         }
       }
 
       update(checking());
       try {
-        const { receipt, factor } = submitted;
+        const { receipt, factor, custody } = submitted;
         const result = await pollEnrollment(receipt, signupOptions);
         if (result.state !== "completed") {
           // A failed capture can be retaken. A duplicate face stays one, so its result is kept.
+          custody.sealed.fill(0);
           if (result.state === "failed") submitted = undefined;
           else duplicate = true;
           return result.state;
@@ -222,7 +225,8 @@ export function createPresenceEnrollment(
           try {
             update(checking());
             signal.throwIfAborted();
-            await wallet.storeCredential(credential, factor, undefined, 11n);
+            await wallet.storeCredential(credential, factor, undefined, 11n, custody);
+            custody.sealed.fill(0);
             saved = true;
             savePromise = undefined;
           } finally {
@@ -303,13 +307,8 @@ async function capturePoseGuard(
     // Opening the camera and detector can overlap proving once the indexer has the wallet's leaf.
     const cameraReady = credentialReady.then(async () => {
       setupSignal.throwIfAborted();
-      const custody = await abortable(
-        crypto.subtle.generateKey({ name: "X25519" }, false, ["deriveBits"]), setupSignal,
-      );
-      if (!("publicKey" in custody)) throw new Error("Could not prepare a custody key pair.");
-      const publicKey = new Uint8Array(
-        await abortable(crypto.subtle.exportKey("raw", custody.publicKey), setupSignal),
-      );
+      const recipient = await abortable(wallet.selfieCustodyRecipient(), setupSignal);
+      setupSignal.throwIfAborted();
       update({ ...INITIAL_CAPTURE_STATE, title: "Getting ready", hint: "" });
       const deadline = AbortSignal.any([setupSignal, AbortSignal.timeout(CAMERA_START_TIMEOUT_MS)]);
       const opening = prepareCamera(video, setupSignal, update).then(camera => {
@@ -320,21 +319,21 @@ async function capturePoseGuard(
         openedCamera = camera;
         return camera;
       });
-      return { camera: await abortable(opening, deadline), publicKey };
+      return { camera: await abortable(opening, deadline), recipient };
     });
 
     // WalletKit serializes RPCs in its worker. Start the TEE's capture window after proving.
-    const [{ sub, blindingFactor }, { camera, publicKey }, authorization] = await Promise.all([
+    const [{ sub, blindingFactor }, { camera, recipient }, authorization] = await Promise.all([
       credentialReady,
       cameraReady,
       authorizationReady,
     ]);
     camera.signal.throwIfAborted();
     assertEnrollmentChallengeLive(authorization.challenge);
-    const capture = await captureAttestedEnrollment(wallet, issuer.policy, sub, publicKey, camera, signal, update);
+    const { capture, sealed } = await captureAttestedEnrollment(wallet, issuer.policy, sub, recipient.publicKey, camera, signal, update);
     // The caller takes ownership of the proof bytes for submission.
     proofCbor = undefined;
-    return { capture, blindingFactor, authorization };
+    return { capture, custody: { salt: recipient.salt, sealed }, blindingFactor, authorization };
   } finally {
     setup.abort();
     openedCamera?.close();
@@ -354,6 +353,7 @@ async function captureAttestedEnrollment(
   const diagnostics = import.meta.env.POSEGUARD_DIAGNOSTICS ? recordCaptureAttempt() : undefined;
   const enrollmentSignal = AbortSignal.any([signal, AbortSignal.timeout(TEE_CAPTURE_TIMEOUT_MS)]);
   let images: PoseGuardImages | undefined;
+  let sealed: Uint8Array | undefined;
 
   try {
     update({ phase: "checking", title: "Getting ready", hint: "", progress: 0, cameraReady: true });
@@ -377,8 +377,10 @@ async function captureAttestedEnrollment(
       },
       enrollmentSignal,
     ).then(result => {
-      // This flow saves the signed credential separately from the encrypted custody package.
-      if (result.status === "success") result.enrollment.encryptedCustody.fill(0);
+      if (result.status === "success") {
+        if (enrollmentSignal.aborted) result.enrollment.encryptedCustody.fill(0);
+        else sealed = result.enrollment.encryptedCustody;
+      }
       return result;
     });
     const result = await abortable(operation, enrollmentSignal);
@@ -404,12 +406,14 @@ async function captureAttestedEnrollment(
         walletSubjectMatches: true,
       });
     }
-    return capture;
+    validateSealedPackage(result.enrollment.encryptedCustody);
+    return { capture, sealed: result.enrollment.encryptedCustody.slice() };
   } catch (error) {
     // Keeps a TEE verdict already recorded; otherwise marks where the attempt ended.
     diagnostics?.failed(error);
     throw error;
   } finally {
+    sealed?.fill(0);
     if (images) clearImages(images);
   }
 }
