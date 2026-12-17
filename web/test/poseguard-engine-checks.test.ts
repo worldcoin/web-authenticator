@@ -72,11 +72,18 @@ test("checks a challenge frame against its target and the PoseGuard roll toleran
   expect(checks.filter(check => !check.passed).map(check => check.check)).toEqual(["poseguard roll"]);
 });
 
-test("passes a challenge past its target, fails it short or drifting, and allows a turn 30° of pitch", () => {
+test("checks challenge undershoot, overshoot and drift in FaceEngine signs", () => {
   const failing = (pose: Partial<PoseObservation>, target: { pitch: number; yaw: number }) =>
     engineChecks({ pose: { ...centred, ...pose }, width: 758, height: 1080, target })
       .filter(check => check.check.startsWith("poseguard") && !check.passed).map(check => check.check);
-  // The browser's pitch points down: -30 is a chin 30° up.
+  // Browser pitch points down. Exercise both pitch directions with a simultaneous yaw target.
+  for (const sign of [-1, 1]) {
+    const target = { pitch: sign * 17, yaw: sign * 30 };
+    expect(failing({ pitch: -sign * 7, yaw: sign * 20 }, target)).toEqual([]);
+    expect(failing({ pitch: -sign * 57, yaw: sign * 70 }, target)).toEqual([]);
+    expect(failing({ pitch: -sign * 58, yaw: sign * 71 }, target)).toEqual(["poseguard yaw", "poseguard pitch"]);
+    expect(failing({ pitch: -sign * 6, yaw: sign * 19 }, target)).toEqual(["poseguard yaw", "poseguard pitch"]);
+  }
   expect(failing({ yaw: 60, pitch: -30 }, { pitch: 0, yaw: 30 })).toEqual([]);
   expect(failing({ yaw: 19, pitch: 31 }, { pitch: 0, yaw: 30 })).toEqual(["poseguard yaw", "poseguard pitch"]);
   expect(failing({ yaw: -10, pitch: -40 }, { pitch: 17, yaw: 0 })).toEqual([]);

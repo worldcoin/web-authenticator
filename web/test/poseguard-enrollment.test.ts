@@ -86,13 +86,15 @@ test.each([
 });
 
 test.each([
-  { label: "a chin 18° down", pose: { pitch: 18 }, encoded: [2, 5, 8, 11] },
-  { label: "a chin 4° up", pose: { pitch: -4 }, encoded: [2, 5, 8, 11] },
-  { label: "a face turned 16°", pose: { yaw: 16 }, encoded: [2, 5, 8, 11] },
-  { label: "a chin 19° down", pose: { pitch: 19 }, encoded: [] },
-  { label: "a chin 5° up", pose: { pitch: -5 }, encoded: [] },
-  { label: "a face turned 17°", pose: { yaw: -17 }, encoded: [] },
-])("holds the central frame within the TEE's limits less 2°: $label", async ({ pose, encoded }) => {
+  { pose: { pitch: 19 }, encoded: [2, 5, 8, 11] },
+  { pose: { pitch: -5 }, encoded: [2, 5, 8, 11] },
+  { pose: { yaw: 17 }, encoded: [2, 5, 8, 11] },
+  { pose: { roll: -44 }, encoded: [2, 5, 8, 11] },
+  { pose: { pitch: 20 }, encoded: [] },
+  { pose: { pitch: -6 }, encoded: [] },
+  { pose: { yaw: -18 }, encoded: [] },
+  { pose: { roll: 45 }, encoded: [] },
+])("uses the TEE's exclusive central limits for $pose", async ({ pose, encoded }) => {
   const camera = cameraFrames();
   const capture = collectPoseGuardImages(prompt, new AbortController().signal, async signal => {
     const frame = await camera.readFrame(signal);
@@ -105,36 +107,29 @@ test.each([
 });
 
 test.each([
-  { pitch: 28, encoded: [2, 5, 8, 11] },
-  { pitch: -28, encoded: [2, 5, 8, 11] },
-  { pitch: 29, encoded: [2] },
-])("allows a turn's pitch within the TEE's 30° less 2°: $pitch°", async ({ pitch, encoded }) => {
+  { yaw: 20, pitch: 30, roll: 10, encoded: [2, 5, 8, 11] },
+  { yaw: 70, pitch: -30, roll: -10, encoded: [2, 5, 8, 11] },
+  { yaw: 19, pitch: 0, roll: 0, encoded: [2] },
+  { yaw: 71, pitch: 0, roll: 0, encoded: [2] },
+  { yaw: 30, pitch: 31, roll: 0, encoded: [2] },
+  { yaw: 30, pitch: 0, roll: -11, encoded: [2] },
+])("checks both turns at yaw $yaw, pitch $pitch and roll $roll", async ({ yaw, pitch, roll, encoded }) => {
   const camera = cameraFrames();
   const capture = collectPoseGuardImages(prompt, new AbortController().signal, async signal => {
     const frame = await camera.readFrame(signal);
-    return frame.pose && frame.pose.yaw !== 0 ? { ...frame, pose: { ...frame.pose, pitch } } : frame;
+    if (!frame.pose?.yaw) return frame;
+    return { ...frame, pose: { ...frame.pose, yaw: Math.sign(frame.pose.yaw) * yaw, pitch, roll } };
   }, () => {});
   if (encoded.length === 4) await capture;
   else await expect(capture).rejects.toThrow("PoseGuard requested an unexpected frame.");
   expect(camera.encoded).toEqual([...encoded]);
 });
 
-test("accepts a challenge any distance past its target, and still not the wrong way", async () => {
-  const camera = cameraFrames();
-  // Doubles every challenge reading: the wrong-way frames stay wrong, the matching ones land twice as far out.
-  await collectPoseGuardImages(prompt, new AbortController().signal, async signal => {
-    const frame = await camera.readFrame(signal);
-    const turned = frame.pose && (frame.pose.yaw !== 0 || frame.pose.pitch !== 0);
-    return turned && frame.pose ? { ...frame, pose: { ...frame.pose, yaw: frame.pose.yaw * 2, pitch: frame.pose.pitch * 2 } } : frame;
-  }, () => {});
-  expect(camera.encoded).toEqual([2, 5, 8, 11]);
-});
-
 test.each([
-  { yaw: 8, encoded: [2, 5, 8, 11] },
-  { yaw: -8, encoded: [2, 5, 8, 11] },
-  { yaw: 9, encoded: [2, 5] },
-])("checks the yaw of a look up within the TEE's tolerance less 2°: $yaw°", async ({ yaw, encoded }) => {
+  { yaw: 10, encoded: [2, 5, 8, 11] },
+  { yaw: -10, encoded: [2, 5, 8, 11] },
+  { yaw: 11, encoded: [2, 5] },
+])("checks the yaw of a look up against the TEE's tolerance at $yaw°", async ({ yaw, encoded }) => {
   const camera = cameraFrames();
   const capture = collectPoseGuardImages(prompt, new AbortController().signal, async signal => {
     const frame = await camera.readFrame(signal);
