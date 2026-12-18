@@ -1,4 +1,4 @@
-import type { EnrollmentCapture } from "../../lib/enrollment-contract";
+import type { EnrollmentCapture } from "../../schemas/face-enrollment";
 
 export const CAPTURE_ID = "6f9619ff-8b86-4d01-b42d-00cf4fc964ff";
 export const CHALLENGE_ISSUER = "https://pvs.test";

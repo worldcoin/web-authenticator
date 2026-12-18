@@ -7,7 +7,9 @@ import {
 } from "../../../config/environment";
 import { abortable, onAbort, pause } from "../async";
 import { currentProtocolEnvironment } from "../environment";
-import { EnrollmentCaptureSchema, validateEnrollmentCapture } from "../enrollment-contract";
+import type { EnrollmentReceipt } from "../../schemas/face-api";
+import { EnrollmentCapture } from "../../schemas/face-enrollment";
+import { validateEnrollmentCapture } from "../face-enrollment";
 import { logPoseGuardEvent, logPoseGuardStep } from "../flow-logging";
 import {
   assertEnrollmentChallengeLive,
@@ -17,12 +19,10 @@ import {
 } from "../oxide-web/zkp-authentication";
 import { INITIAL_CAPTURE_STATE, type CaptureState } from "../selfie-capture";
 import {
-  pollEnrollment,
+  PoPFaceApiClient,
   SignupServiceError,
-  submitEnrollment,
-  type EnrollmentReceipt,
   type EnrollmentResult,
-} from "../signup-service";
+} from "../oxide-web/face-api-client";
 import { WalletOpenError } from "../wallet-errors";
 import type { WalletKit } from "../walletkit";
 import { collectPoseGuardImages, preparePoseGuardCamera } from "./capture";
@@ -158,6 +158,7 @@ export function createPresenceEnrollment(
   prepareCamera = preparePoseGuardCamera,
   indexerSyncDelays = INDEXER_SYNC_DELAYS_MS,
 ): PresenceEnrollment {
+  const faceApi = new PoPFaceApiClient(issuer.endpoint, issuer.audience);
   let submitted: { receipt: EnrollmentReceipt; factor: string } | undefined;
   // The issuer's final answer for `submitted`: it issues nothing for a duplicate face.
   let duplicate = false;
@@ -168,7 +169,6 @@ export function createPresenceEnrollment(
     if (inFlight) throw new Error("A PoseGuard attempt is already running.");
     inFlight = true;
     const signal = AbortSignal.any([viewSignal, walletSignal]);
-    const signupOptions = { endpoint: issuer.endpoint, audience: issuer.audience, signal };
     try {
       signal.throwIfAborted();
       if (saved) {
@@ -188,7 +188,7 @@ export function createPresenceEnrollment(
           signal.throwIfAborted();
           update(checking());
           const receipt = await logPoseGuardStep("signup_submit", () =>
-            submitEnrollment(capture, authorization, signupOptions, receipt => {
+            faceApi.sendFaceEnrollmentPayload(capture, authorization, signal, receipt => {
               // Keep the capture ID even if the server accepted the PUT and the response was lost.
               submitted = { receipt, factor: blindingFactor };
             }),
@@ -209,7 +209,7 @@ export function createPresenceEnrollment(
       update(checking());
       try {
         const { receipt, factor } = submitted;
-        const result = await pollEnrollment(receipt, signupOptions);
+        const result = await faceApi.pollEnrollment(receipt, signal);
         if (result.state !== "completed") {
           // A failed capture can be retaken. A duplicate face stays one, so its result is kept.
           if (result.state === "failed") submitted = undefined;
@@ -389,7 +389,7 @@ async function captureAttestedEnrollment(
     }
     diagnostics?.accepted();
     if (!images) throw new Error("WalletKit finished before collecting the PoseGuard captures.");
-    const capture = EnrollmentCaptureSchema.parse({
+    const capture = EnrollmentCapture.parse({
       fields: result.enrollment.fields,
       attestation_header: result.enrollment.attestationHeader,
     });
