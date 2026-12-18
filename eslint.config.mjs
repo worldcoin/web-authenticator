@@ -86,7 +86,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["web/lib/wallet-session.ts", "web/lib/wallet-persistence.ts", "web/lib/consent.ts"],
+    files: ["web/lib/wallet-session.ts", "web/lib/wallet-persistence.ts", "web/lib/consent.ts", "web/lib/telemetry-seeds.ts"],
     rules: {
       "no-restricted-properties": ["error",
         { object: "document", property: "cookie" },
