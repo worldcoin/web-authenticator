@@ -227,7 +227,7 @@ test("submits the attested capture once, resumes from the matching receipt and s
   let polls = 0;
   let sdkCalls = 0;
   let challenges = 0;
-  const token = enrollmentChallengeToken();
+  const token = enrollmentChallengeToken({}, { alg: "ML-DSA-65" });
   const proof = Uint8Array.of(0xa1, 0x01, 0x80);
   let stored = 0;
   let closes = 0;

@@ -10,12 +10,16 @@ export const WEB_ENROLLMENT_CONTEXT = `0x${(BigInt(keccak256(stringToHex("web|en
 export type WebChallengeService = Readonly<{ endpoint: string; issuer: string }>;
 export type WebEnrollmentChallenge = Readonly<{ token: string; nonce: string; expiresAt: number }>;
 
+const MAX_CHALLENGE_BYTES = 8 * 1024;
+const MAX_RESPONSE_BYTES = MAX_CHALLENGE_BYTES + 1024; // Allow room for the JSON envelope.
+const SIGNATURE_BASE64URL_LENGTH = { ES256: 86, "ML-DSA-65": 4412 };
+
 const envelope = z.object({
   version: z.literal(1),
-  challenge_token: z.string().max(4096).regex(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]{86}$/),
+  challenge_token: z.string().max(MAX_CHALLENGE_BYTES).regex(/^[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+$/),
 });
 const protectedHeader = z.object({
-  alg: z.literal("ES256"),
+  alg: z.enum(["ES256", "ML-DSA-65"]),
   typ: z.literal("world-id-web-challenge-v1+jwt"),
   kid: z.string().refine(isCanonicalUuid),
 });
@@ -56,7 +60,7 @@ export class ZkpAuthentication {
 
     let value: unknown;
     try {
-      value = await readJson(response, deadline, 8192);
+      value = await readJson(response, deadline, MAX_RESPONSE_BYTES);
     } catch (cause) {
       signal.throwIfAborted();
       if (cause instanceof InvalidResponseBodyError) throw invalidChallenge();
@@ -77,8 +81,11 @@ function parseWebEnrollmentChallenge(value: unknown, issuer: string): WebEnrollm
   const parsed = envelope.safeParse(value);
   if (!parsed.success) throw invalidChallenge();
   const token = parsed.data.challenge_token;
-  const [header, claims] = token.split(".");
-  if (!protectedHeader.safeParse(decodePart(header)).success) throw invalidChallenge();
+  const [header, claims, signature] = token.split(".");
+  const parsedHeader = protectedHeader.safeParse(decodePart(header));
+  if (!parsedHeader.success || signature.length !== SIGNATURE_BASE64URL_LENGTH[parsedHeader.data.alg]) {
+    throw invalidChallenge();
+  }
   const result = payload.safeParse(decodePart(claims));
   if (!result.success || result.data.iss !== issuer || result.data.exp <= result.data.iat) throw invalidChallenge();
   const challenge = { token, nonce: result.data.nonce, expiresAt: result.data.exp };
