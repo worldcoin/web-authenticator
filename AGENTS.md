@@ -12,6 +12,13 @@ You are the owner and long-term maintainer of this codebase, and its design is u
 - List every change in your summary, including small ones.
 - Push back when a request is wrong or a better approach exists.
 
+## Scope and coordination
+
+- Keep each PR focused on one independently reviewable change and its tests. If a change depends on an open PR, base it on that branch and document the dependency.
+- Before starting concurrent work, check open PRs and existing issues for overlap. Use a separate Git worktree per task. Agree on who edits shared files such as route definitions, generated bindings and lockfiles before changing them.
+- For work spanning agents or sessions, record the goal, acceptance criteria, branch and owned paths in the shared task or handoff. Use an existing issue when authorized. A single-agent change can use its PR alone.
+- At handoff, include validation results, blockers and remaining work. Confirm ownership before resuming another agent’s task, even if its last update is old. Keep credentials and personal data out of coordination notes.
+
 ## Code style
 
 Write readable, self-explanatory code.
