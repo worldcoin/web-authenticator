@@ -25,7 +25,11 @@ export function enrollmentCapture(): EnrollmentCapture {
   };
 }
 
-export function enrollmentChallengeToken(claims: Record<string, unknown> = {}, header: Record<string, unknown> = {}): string {
+export function enrollmentChallengeToken(
+  claims: Record<string, unknown> = {},
+  header: Record<string, unknown> = {},
+  signatureBytes = header.alg === "ML-DSA-65" ? 3309 : 64,
+): string {
   const iat = Math.floor(Date.now() / 1000);
   const protectedHeader = Buffer.from(JSON.stringify({
     alg: "ES256", typ: "world-id-web-challenge-v1+jwt", kid: "fc863f88-844d-4e7b-8d06-ecb993b4dfb0",
@@ -41,7 +45,7 @@ export function enrollmentChallengeToken(claims: Record<string, unknown> = {}, h
     ...claims,
   })).toString("base64url");
   // Browser parsing is tested with a placeholder signature. Only PVS authenticates the token.
-  return `${protectedHeader}.${payload}.${Buffer.alloc(64).toString("base64url")}`;
+  return `${protectedHeader}.${payload}.${Buffer.alloc(signatureBytes).toString("base64url")}`;
 }
 
 export function enrollmentChallengeResponse(token = enrollmentChallengeToken()): Response {
