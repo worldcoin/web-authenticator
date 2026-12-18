@@ -34,6 +34,9 @@ const INDEXER_SYNC_DELAYS_MS: readonly number[] = [1_000, 2_000, 4_000, 8_000, 8
 const OWNERSHIP_PROOF_TIMEOUT_MS = 30_000;
 const CAMERA_START_TIMEOUT_MS = 45_000;
 const TEE_CAPTURE_TIMEOUT_MS = 180_000;
+// selfie-enrollment's MAX_PACKAGE_BYTES plus the sealed box's ephemeral key and tag.
+const SEALED_BOX_OVERHEAD = 32 + 16;
+const MAX_ENCRYPTED_FACE_PCP_BYTES = 8 * 1024 * 1024 + 256 * 1024 + SEALED_BOX_OVERHEAD;
 
 type PoseGuardCamera = Awaited<ReturnType<typeof preparePoseGuardCamera>>;
 
@@ -158,12 +161,23 @@ export function createPresenceEnrollment(
   prepareCamera = preparePoseGuardCamera,
   indexerSyncDelays = INDEXER_SYNC_DELAYS_MS,
 ): PresenceEnrollment {
-  let submitted: { receipt: EnrollmentReceipt; factor: string } | undefined;
+  let submitted: { receipt: EnrollmentReceipt; factor: string; encryptedFacePcp: Uint8Array } | undefined;
   // The issuer's final answer for `submitted`: it issues nothing for a duplicate face.
   let duplicate = false;
   let saved = false;
   let savePromise: Promise<void> | undefined;
   let inFlight = false;
+
+  function discardSubmission() {
+    submitted?.encryptedFacePcp.fill(0);
+    submitted = undefined;
+  }
+  onAbort(walletSignal, () => {
+    // Wait for the write to settle before clearing the encrypted Face PCP.
+    if (savePromise) void savePromise.then(discardSubmission, discardSubmission);
+    else discardSubmission();
+  });
+
   const run: RunPresenceEnrollment = async (video, viewSignal, update) => {
     if (inFlight) throw new Error("A PoseGuard attempt is already running.");
     inFlight = true;
@@ -171,17 +185,17 @@ export function createPresenceEnrollment(
     const signupOptions = { endpoint: issuer.endpoint, audience: issuer.audience, signal };
     try {
       signal.throwIfAborted();
-      if (saved) {
+      if (saved || duplicate) {
         // The end screen follows the processing screen, so a run that has nothing left to do still shows it.
         update(checking());
-        return "completed";
+        return duplicate ? "duplicate" : "completed";
       }
       if (savePromise) {
         update(checking());
         return await waitForSave(savePromise, signal);
       }
       if (!submitted) {
-        const { capture, blindingFactor, authorization } = await capturePoseGuard(
+        const { capture, encryptedFacePcp, blindingFactor, authorization } = await capturePoseGuard(
           wallet, issuer, video, signal, update, prepareCamera, indexerSyncDelays,
         );
         try {
@@ -190,10 +204,10 @@ export function createPresenceEnrollment(
           const receipt = await logPoseGuardStep("signup_submit", () =>
             submitEnrollment(capture, authorization, signupOptions, receipt => {
               // Keep the capture ID even if the server accepted the PUT and the response was lost.
-              submitted = { receipt, factor: blindingFactor };
+              submitted = { receipt, factor: blindingFactor, encryptedFacePcp };
             }),
           );
-          submitted = { receipt, factor: blindingFactor };
+          submitted = { receipt, factor: blindingFactor, encryptedFacePcp };
         } catch (error) {
           const status = error instanceof SignupServiceError ? error.status : undefined;
           const rejected = status !== undefined && status >= 400 && status < 500 && status !== 408;
@@ -202,18 +216,21 @@ export function createPresenceEnrollment(
           }
           throw error;
         } finally {
+          if (walletSignal.aborted) discardSubmission();
+          if (!submitted) encryptedFacePcp.fill(0);
           authorization.proofCbor.fill(0);
         }
       }
 
       update(checking());
       try {
-        const { receipt, factor } = submitted;
+        signal.throwIfAborted();
+        const { receipt, factor, encryptedFacePcp } = submitted;
         const result = await pollEnrollment(receipt, signupOptions);
         if (result.state !== "completed") {
           // A failed capture can be retaken. A duplicate face stays one, so its result is kept.
-          if (result.state === "failed") submitted = undefined;
-          else duplicate = true;
+          duplicate = result.state === "duplicate";
+          discardSubmission();
           return result.state;
         }
         const { credential } = result;
@@ -222,10 +239,11 @@ export function createPresenceEnrollment(
           try {
             update(checking());
             signal.throwIfAborted();
-            await wallet.storeCredential(credential, factor, undefined, 11n);
+            await wallet.storeCredential(credential, factor, encryptedFacePcp, 11n);
             saved = true;
             savePromise = undefined;
           } finally {
+            if (saved) discardSubmission();
             credential.fill(0);
           }
         })();
@@ -240,7 +258,7 @@ export function createPresenceEnrollment(
   };
 
   return Object.assign(run, {
-    hasUnresolvedSubmission: () => submitted !== undefined && !saved && !duplicate,
+    hasUnresolvedSubmission: () => submitted !== undefined,
   });
 
   async function waitForSave(operation: Promise<void>, signal: AbortSignal): Promise<"completed" | "pending"> {
@@ -301,15 +319,8 @@ async function capturePoseGuard(
     });
 
     // Opening the camera and detector can overlap proving once the indexer has the wallet's leaf.
-    const cameraReady = credentialReady.then(async () => {
+    const cameraReady = credentialReady.then(() => {
       setupSignal.throwIfAborted();
-      const custody = await abortable(
-        crypto.subtle.generateKey({ name: "X25519" }, false, ["deriveBits"]), setupSignal,
-      );
-      if (!("publicKey" in custody)) throw new Error("Could not prepare a custody key pair.");
-      const publicKey = new Uint8Array(
-        await abortable(crypto.subtle.exportKey("raw", custody.publicKey), setupSignal),
-      );
       update({ ...INITIAL_CAPTURE_STATE, title: "Getting ready", hint: "" });
       const deadline = AbortSignal.any([setupSignal, AbortSignal.timeout(CAMERA_START_TIMEOUT_MS)]);
       const opening = prepareCamera(video, setupSignal, update).then(camera => {
@@ -320,21 +331,21 @@ async function capturePoseGuard(
         openedCamera = camera;
         return camera;
       });
-      return { camera: await abortable(opening, deadline), publicKey };
+      return abortable(opening, deadline);
     });
 
     // WalletKit serializes RPCs in its worker. Start the TEE's capture window after proving.
-    const [{ sub, blindingFactor }, { camera, publicKey }, authorization] = await Promise.all([
+    const [{ sub, blindingFactor }, camera, authorization] = await Promise.all([
       credentialReady,
       cameraReady,
       authorizationReady,
     ]);
     camera.signal.throwIfAborted();
     assertEnrollmentChallengeLive(authorization.challenge);
-    const capture = await captureAttestedEnrollment(wallet, issuer.policy, sub, publicKey, camera, signal, update);
+    const { capture, encryptedFacePcp } = await captureAttestedEnrollment(wallet, issuer.policy, sub, camera, signal, update);
     // The caller takes ownership of the proof bytes for submission.
     proofCbor = undefined;
-    return { capture, blindingFactor, authorization };
+    return { capture, encryptedFacePcp, blindingFactor, authorization };
   } finally {
     setup.abort();
     openedCamera?.close();
@@ -346,7 +357,6 @@ async function captureAttestedEnrollment(
   wallet: WalletKit,
   policy: SelfieEnrollmentPolicy,
   sub: string,
-  publicKey: Uint8Array,
   camera: PoseGuardCamera,
   signal: AbortSignal,
   update: (state: CaptureState) => void,
@@ -354,6 +364,7 @@ async function captureAttestedEnrollment(
   const diagnostics = import.meta.env.POSEGUARD_DIAGNOSTICS ? recordCaptureAttempt() : undefined;
   const enrollmentSignal = AbortSignal.any([signal, AbortSignal.timeout(TEE_CAPTURE_TIMEOUT_MS)]);
   let images: PoseGuardImages | undefined;
+  let encryptedFacePcp: Uint8Array | undefined;
 
   try {
     update({ phase: "checking", title: "Getting ready", hint: "", progress: 0, cameraReady: true });
@@ -361,7 +372,6 @@ async function captureAttestedEnrollment(
     const operation = wallet.enrollSelfieWithPoseGuard(
       JSON.stringify({ endpoint: policy.endpoint, releases: policy.releases }),
       sub,
-      publicKey,
       async (prompt, callbackSignal) => {
         logPoseGuardEvent("poseguard_prompt", { durationMs: Math.round(performance.now() - requestedAt) });
         const captureSignal = AbortSignal.any([enrollmentSignal, camera.signal, callbackSignal]);
@@ -377,8 +387,10 @@ async function captureAttestedEnrollment(
       },
       enrollmentSignal,
     ).then(result => {
-      // This flow saves the signed credential separately from the encrypted custody package.
-      if (result.status === "success") result.enrollment.encryptedCustody.fill(0);
+      if (result.status === "success") {
+        if (enrollmentSignal.aborted) result.enrollment.encryptedCustody.fill(0);
+        else encryptedFacePcp = result.enrollment.encryptedCustody;
+      }
       return result;
     });
     const result = await abortable(operation, enrollmentSignal);
@@ -404,8 +416,12 @@ async function captureAttestedEnrollment(
         walletSubjectMatches: true,
       });
     }
-    return capture;
+    if (!encryptedFacePcp || encryptedFacePcp.byteLength <= SEALED_BOX_OVERHEAD || encryptedFacePcp.byteLength > MAX_ENCRYPTED_FACE_PCP_BYTES) {
+      throw new Error("Invalid encrypted Face PCP.");
+    }
+    return { capture, encryptedFacePcp };
   } catch (error) {
+    encryptedFacePcp?.fill(0);
     // Keeps a TEE verdict already recorded; otherwise marks where the attempt ended.
     diagnostics?.failed(error);
     throw error;

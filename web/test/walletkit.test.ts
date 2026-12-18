@@ -16,6 +16,7 @@ function fixture(actualSubject = SUBJECT_HEX, computedSubject = SUBJECT_HEX) {
 		free: () => freed.push(name),
 	})
 	let writes = 0
+	let facePcpPublicKey: Uint8Array | undefined
 	let failInit = false
 	let failSub = false
 	let proofJson = JSON.stringify({ ...proofResponse('11'), responses: [proofResponse('11').responses[0], proofResponse('128').responses[0]] })
@@ -44,6 +45,7 @@ function fixture(actualSubject = SUBJECT_HEX, computedSubject = SUBJECT_HEX) {
 		free: () => freed.push('authenticator'),
 	}
 	const client = {
+		enrollSelfieWithPoseGuard: async (_config: string, _sub: string, key: Uint8Array) => { facePcpPublicKey = key },
 		EmbeddedZkArtifacts: { new: async () => ({ free: () => freed.push('artifacts') }) },
 		Authenticator: { initWithDefaults: async () => authenticator },
 		Credential: { fromBytes: async () => credential },
@@ -55,7 +57,8 @@ function fixture(actualSubject = SUBJECT_HEX, computedSubject = SUBJECT_HEX) {
 		ProofRequest: { fromJson: async () => ({ free: () => freed.push('request') }) },
 	} as unknown as PublishedWalletKit
 	const store = {
-		storeCredential: async () => {
+		storeCredential: async (_credential: unknown, _factor: unknown, _expiry: bigint, associatedData: Uint8Array) => {
+			assert.deepEqual(associatedData, Uint8Array.of(10, 11))
 			writes++
 			return BigInt(7)
 		},
@@ -66,6 +69,7 @@ function fixture(actualSubject = SUBJECT_HEX, computedSubject = SUBJECT_HEX) {
 		freed,
 		parsedFields,
 		writes: () => writes,
+		facePcpPublicKey: () => facePcpPublicKey,
 		failInit: () => {
 			failInit = true
 		},
@@ -79,7 +83,7 @@ function fixture(actualSubject = SUBJECT_HEX, computedSubject = SUBJECT_HEX) {
 test('published adapter refuses a different credential subject before writing and releases handles', async () => {
 	const f = fixture('0x03')
 	await f.wallet.initializeAuthenticator(new Uint8Array(32))
-	await assert.rejects(f.wallet.storeCredential(new Uint8Array(), FACTOR_HEX), /subject does not match/)
+	await assert.rejects(f.wallet.storeCredential(new Uint8Array(), FACTOR_HEX, Uint8Array.of(10, 11), 11n), /subject does not match/)
 	assert.equal(f.writes(), 0)
 	for (const name of ['actual', 'expected', 'factor', 'credential']) assert.ok(f.freed.includes(name))
 })
@@ -87,7 +91,7 @@ test('published adapter refuses a different credential subject before writing an
 test('published adapter stores a matching credential and returns its schema/id', async () => {
 	const f = fixture()
 	await f.wallet.initializeAuthenticator(new Uint8Array(32))
-	assert.deepEqual(await f.wallet.storeCredential(new Uint8Array(), FACTOR_HEX), {
+	assert.deepEqual(await f.wallet.storeCredential(new Uint8Array(), FACTOR_HEX, Uint8Array.of(10, 11), 11n), {
 		credentialId: BigInt(7),
 		issuerSchemaId: BigInt(11),
 	})
@@ -145,4 +149,20 @@ test('malformed proof responses fail before credential access and release Rust h
 		assert.ok(f.freed.includes('request'))
 		assert.ok(!f.freed.includes('credential'))
 	}
+})
+
+test('reopening the wallet reproduces its enrollment recipient after clearing the seed', async () => {
+	async function recipient(byte: number) {
+		const f = fixture()
+		const seed = new Uint8Array(32).fill(byte)
+		await f.wallet.initializeAuthenticator(seed)
+		seed.fill(0)
+		await f.wallet.enrollSelfieWithPoseGuard('{}', '0x1', async () => { throw new Error('unexpected capture') }, new AbortController().signal)
+		return f.facePcpPublicKey()
+	}
+	// Independent HKDF-SHA256 and X25519 vector from Node crypto.
+	const key = await recipient(0)
+	assert.equal(Buffer.from(key!).toString('base64url'), 'RAb9AlUdfynguW5Bo92SJydNSra9cIiMHpPmMs5JbTs')
+	assert.deepEqual(await recipient(0), key)
+	assert.notDeepEqual(await recipient(1), key)
 })
