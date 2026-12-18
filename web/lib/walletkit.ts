@@ -1,3 +1,6 @@
+import { x25519 } from '@noble/curves/ed25519'
+import { hkdf } from '@noble/hashes/hkdf'
+import { sha256 } from '@noble/hashes/sha2'
 import { isCanonicalSubject } from './enrollment-contract'
 import { logIndexerRegionFallback } from './flow-logging'
 import type { WalletRegion } from "../../config/environment";
@@ -25,9 +28,21 @@ export interface InitializeOptions extends WorkerOptions {
 
 const nowSeconds = () => BigInt(Math.floor(Date.now() / 1000))
 
+// Reproduce the same X25519 recipient on unlock without retaining the seed or private key.
+function faceCustodyPublicKey(seed: Uint8Array) {
+	const info = new TextEncoder().encode('world-id/web-authenticator/face-custody/v1')
+	const secret = hkdf(sha256, seed, undefined, info, 32)
+	try {
+		return x25519.getPublicKey(secret)
+	} finally {
+		secret.fill(0)
+	}
+}
+
 /** Owns the account session; all Rust objects remain in the published worker. */
 export class WalletKit {
 	private authenticator?: Authenticator
+	private custodyPublicKey?: Uint8Array
 	private registration?: InitializingAuthenticator
 
 	constructor(
@@ -83,6 +98,7 @@ export class WalletKit {
 
 	async initializeAuthenticator(seed: Uint8Array, now = nowSeconds()) {
 		if (this.authenticator) throw new Error('Authenticator already initialized')
+		const custodyPublicKey = faceCustodyPublicKey(seed)
 		const artifacts = await this.client.EmbeddedZkArtifacts.new()
 		let authenticator: Authenticator | undefined
 		try {
@@ -95,6 +111,7 @@ export class WalletKit {
 				return this.openAuthenticator(seed, artifacts)
 			})
 			await authenticator.initStorage(now)
+			this.custodyPublicKey = custodyPublicKey
 			this.authenticator = authenticator
 		} catch (error) {
 			authenticator?.free()
@@ -148,8 +165,9 @@ export class WalletKit {
 		}
 	}
 
-	enrollSelfieWithPoseGuard(config: string, sub: string, key: Uint8Array, capture: PoseGuardCapture, signal: AbortSignal) {
-		return this.client.enrollSelfieWithPoseGuard(config, sub, key, capture, { signal });
+	enrollSelfieWithPoseGuard(config: string, sub: string, capture: PoseGuardCapture, signal: AbortSignal) {
+		if (!this.custodyPublicKey) throw new Error('Initialize the authenticator first')
+		return this.client.enrollSelfieWithPoseGuard(config, sub, this.custodyPublicKey.slice(), capture, { signal });
 	}
 
 	async proveCredentialSub(nonce: string, context: string, factor: string, sub: string, now = nowSeconds()) {
@@ -168,7 +186,7 @@ export class WalletKit {
 		}
 	}
 
-	async storeCredential(serialized: Uint8Array, factor: string, now = nowSeconds(), expectedSchema?: bigint) {
+	async storeCredential(serialized: Uint8Array, factor: string, associatedData: Uint8Array, expectedSchema: bigint, now = nowSeconds()) {
 		const authenticator = this.currentAuthenticator()
 		const credential = await this.client.Credential.fromBytes(serialized)
 		let blindingFactor: FieldElement | undefined
@@ -182,14 +200,14 @@ export class WalletKit {
 				throw new Error('Credential subject does not match this authenticator')
 			}
 			const issuerSchemaId = await credential.issuerSchemaId()
-			if (expectedSchema !== undefined && issuerSchemaId !== expectedSchema) {
+			if (issuerSchemaId !== expectedSchema) {
 				throw new Error('The issuer returned an unexpected credential schema')
 			}
 			const credentialId = await this.store.storeCredential(
 				credential,
 				blindingFactor,
 				await credential.expiresAt(),
-				undefined,
+				associatedData,
 				now
 			)
 			return { credentialId, issuerSchemaId }
