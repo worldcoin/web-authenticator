@@ -5,7 +5,7 @@ import { RequestCompletion } from "./RequestCompletion";
 // Keep the capture screen in the entry bundle for Promon Shield compatibility.
 import ProofOfPresence from "../components/ProofOfPresence";
 import { ProcessingStatus, type EndAction } from "../components/ProcessingStatus";
-import { checkRequestCredentials, publicRequestUnsupportedReason, type IncomingRequest } from "../lib/incoming-request";
+import { checkRequestCredentials, publicRequestUnsupportedReason, type IDKitRequest } from "../lib/idkit-request";
 import { checkExpiry, RequestExpiredError } from "../lib/proof-request";
 import type { RequestWalletSession } from "../lib/wallet-session";
 import { WalletTakenOverError, walletOpenErrorMessage } from "../lib/wallet-errors";
@@ -33,7 +33,7 @@ type Flow =
  * credential through the environment's issuer first. A request neither can satisfy is declined.
  */
 export function PublicRequestFlow({ incoming, loading, failed, expired, onDispose, onUnlock }: {
-  incoming: IncomingRequest | null;
+  incoming: IDKitRequest | null;
   loading: boolean;
   failed: boolean;
   expired: boolean;
@@ -101,7 +101,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
   }, [onDispose, stop]);
 
   /** Ends the request and tells the app it will get no proof, so it stops waiting. */
-  const decline = useCallback(async (request: IncomingRequest, stage: "cancelled" | "unavailable") => {
+  const decline = useCallback(async (request: IDKitRequest, stage: "cancelled" | "unavailable") => {
     if (declining.current) return;
     const controller = new AbortController();
     declining.current = controller;
@@ -117,7 +117,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
   }, [end]);
 
   /** Proves and delivers. Resolves false when this action was proved before. */
-  const answer = useCallback(async (request: IncomingRequest, wallet: WalletKit, signal: AbortSignal, credentialSource: CredentialSource): Promise<boolean> => {
+  const answer = useCallback(async (request: IDKitRequest, wallet: WalletKit, signal: AbortSignal, credentialSource: CredentialSource): Promise<boolean> => {
     try {
       await proveAndDeliver(request, wallet, signal);
     } catch (cause) {
@@ -250,7 +250,7 @@ export function PublicRequestFlow({ incoming, loading, failed, expired, onDispos
   </div>;
 }
 
-function createRequestAnalytics(incoming: IncomingRequest, consentClient: ConsentClient) {
+function createRequestAnalytics(incoming: IDKitRequest, consentClient: ConsentClient) {
   const rp = { rp_id: incoming.proof.rp_id };
   const session: AnalyticsSession = {};
   const reported = new Set<AnalyticsEventName>();

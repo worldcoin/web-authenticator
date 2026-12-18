@@ -2,7 +2,8 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { keccak256, stringToHex } from "viem";
 import { ENVIRONMENTS, WORLD_CHAIN_RPC_URL } from "../../config/environment";
 import { signedRequest, encryptedRequest, rpRegistryReply } from "../../tests/integration/fixtures/request";
-import { loadIncomingRequest, publicRequestUnsupportedReason } from "../lib/incoming-request";
+import { routeRequest } from "../lib/request-router";
+import { publicRequestUnsupportedReason } from "../lib/idkit-request";
 import { parseConnector, returnUrl } from "../lib/connector";
 import { parsePayload, validateSignature } from "../lib/proof-request";
 import { proveAndDeliver } from "../lib/prove";
@@ -12,6 +13,12 @@ import { proofResponse } from "./fixtures/proof-response";
 let restore: (() => void) | undefined;
 afterEach(() => { restore?.(); });
 const signal = () => new AbortController().signal;
+async function loadIDKit(href: string) {
+  const request = await routeRequest(href, signal(), () => {});
+  if (request?.type !== "wld") throw new Error("Expected an IDKit request");
+  return request;
+}
+
 async function fixture(returnToUrl?: string) {
   const { payload, registry } = await signedRequest();
   if (returnToUrl !== undefined) payload.return_to_url = returnToUrl;
@@ -35,15 +42,15 @@ async function fixture(returnToUrl?: string) {
 }
 test("fetches, decrypts and validates a real-format RP request; encrypts the matching proof response", async () => {
   const f = await fixture();
-  const incoming = await loadIncomingRequest("http://localhost" + f.encrypted.query, signal(), () => {});
-  expect(incoming?.proof).toEqual(f.payload.proof_request);
+  const incoming = await loadIDKit("http://localhost" + f.encrypted.query);
+  expect(incoming.proof).toEqual(f.payload.proof_request);
   const response = proofResponse();
-  await incoming!.deliver(JSON.stringify(response), signal());
+  await incoming.deliver(JSON.stringify(response), signal());
   expect(f.sent).toEqual([{ proof_response: response }]);
-  await incoming!.cancel(signal());
+  await incoming.cancel(signal());
   expect(f.sent[1]).toEqual({ error_code: "verification_rejected" });
-  await expect(incoming!.deliver(JSON.stringify({ ...response, id: "wrong" }), signal())).rejects.toThrow("mismatched");
-  await expect(incoming!.deliver(JSON.stringify({ ...response, responses: [null] }), signal())).rejects.toThrow("invalid proof response");
+  await expect(incoming.deliver(JSON.stringify({ ...response, id: "wrong" }), signal())).rejects.toThrow("mismatched");
+  await expect(incoming.deliver(JSON.stringify({ ...response, responses: [null] }), signal())).rejects.toThrow("invalid proof response");
   expect(f.sent).toHaveLength(2);
 });
 
@@ -58,14 +65,14 @@ test("cancels an oversized bridge response before parsing it", async () => {
     cancel() { cancelled = true; },
   });
   spyOn(globalThis, "fetch").mockResolvedValueOnce(new Response(body));
-  await expect(loadIncomingRequest("http://localhost" + encrypted.query, signal(), () => {}))
+  await expect(loadIDKit("http://localhost" + encrypted.query))
     .rejects.toThrow("bridge response is too large");
   expect(cancelled).toBe(true);
 });
 
 test("the public flow accepts Selfie requests but rejects other schemas, mixed alternatives and unsupported requirements", async () => {
   const f = await fixture();
-  const incoming = (await loadIncomingRequest("http://localhost" + f.encrypted.query, signal(), () => {}))!;
+  const incoming = await loadIDKit("http://localhost" + f.encrypted.query);
   expect(publicRequestUnsupportedReason(incoming)).toBeUndefined();
   incoming.proof.proof_requests.push({ identifier: "orb", issuer_schema_id: 1 });
   incoming.proof.constraints = { any: [incoming.proof.proof_requests[0]!.identifier, "orb"] };
@@ -84,24 +91,24 @@ test.each([
 ])("return navigation uses only the encrypted payload with $name", async ({ payloadUrl, queryUrl }) => {
   const f = await fixture(payloadUrl);
   const query = f.encrypted.query + (queryUrl ? `&return_to=${encodeURIComponent(queryUrl)}` : "");
-  const incoming = await loadIncomingRequest("http://localhost" + query, signal(), () => {});
+  const incoming = await loadIDKit("http://localhost" + query);
   expect(incoming).not.toBeNull();
-  expect(incoming!.returnUrl).toBe(payloadUrl);
+  expect(incoming.returnUrl).toBe(payloadUrl);
 });
 test("conflicting connector and payload callbacks reject the request", async () => {
   const f = await fixture("https://app.example/done");
   const query = f.encrypted.query + `&return_to=${encodeURIComponent("https://attacker.example/")}`;
-  await expect(loadIncomingRequest("http://localhost" + query, signal(), () => {})).rejects.toThrow("return URLs disagree");
+  await expect(loadIDKit("http://localhost" + query)).rejects.toThrow("return URLs disagree");
 });
 test("invalid signer and OPRF binding stop a request before wallet access", async () => {
   const f = await fixture(); f.registry.oprfKeyId = "0x2";
-  await expect(loadIncomingRequest("http://localhost" + f.encrypted.query, signal(), () => {})).rejects.toThrow("OPRF key");
+  await expect(loadIDKit("http://localhost" + f.encrypted.query)).rejects.toThrow("OPRF key");
   f.registry.oprfKeyId = "0x1"; f.registry.signer = `0x${"2".repeat(40)}`;
-  await expect(loadIncomingRequest("http://localhost" + f.encrypted.query, signal(), () => {})).rejects.toThrow("signature");
+  await expect(loadIDKit("http://localhost" + f.encrypted.query)).rejects.toThrow("signature");
 });
 test("proof generation revalidates the request and passes its constraints unchanged", async () => {
   const f = await fixture();
-  const incoming = (await loadIncomingRequest("http://localhost" + f.encrypted.query, signal(), () => {}))!;
+  const incoming = await loadIDKit("http://localhost" + f.encrypted.query);
   let serialized = "";
   const wallet = {
     listCredentials: async () => [{ issuerSchemaId: 11n, isExpired: false, expiresAt: BigInt(Math.floor(Date.now()/1000)+3600), genesisIssuedAt: 0n }],
@@ -119,12 +126,78 @@ test("proof generation revalidates the request and passes its constraints unchan
   expect(serialized).toBe("");
   expect(f.sent).toHaveLength(1);
 });
-test("connector rejects unofficial bridges, duplicates, malformed keys and unsafe callbacks", async () => {
-  const { payload } = await signedRequest(); const f = await encryptedRequest(payload);
-  for (const suffix of ["&i=other", "&b=https://evil.example", "&return_to=javascript:alert(1)"]) {
-    expect(() => parseConnector("http://localhost" + f.query + suffix)).toThrow();
+test("connector defaults to wld and rejects unknown or repeated types", async () => {
+  const { encrypted } = await fixture();
+  const href = "http://localhost/verify" + encrypted.query;
+  expect(parseConnector(href)?.type).toBe("wld");
+  expect((await loadIDKit(href + "&t=wld")).type).toBe("wld");
+  for (const suffix of ["&t=", "&t=other", "&t=deepface&t=wld", "&t=deepface&return_to=zoom"]) {
+    expect(() => parseConnector(href + suffix)).toThrow();
   }
-  expect(() => parseConnector("http://localhost/?i=bad&k=bad")).toThrow();
+});
+
+test("DeepFace rejects the production bridge before consuming the request", async () => {
+  const f = await fixture();
+  const href = "http://localhost/verify" + f.encrypted.query.replace("staging-bridge", "bridge") + "&t=deepface";
+  await expect(routeRequest(href, signal(), () => {})).rejects.toThrow("staging");
+  expect(f.requests).toEqual([]);
+});
+
+test("production leaves even staging DeepFace links unconsumed", async () => {
+  const f = await fixture();
+  const previous = process.env.VITE_APP_ENV;
+  try {
+    process.env.VITE_APP_ENV = "production";
+    const href = "http://localhost/verify" + f.encrypted.query + "&t=deepface";
+    await expect(routeRequest(href, signal(), () => {})).rejects.toThrow("staging");
+    expect(f.requests).toEqual([]);
+  } finally {
+    if (previous === undefined) delete process.env.VITE_APP_ENV;
+    else process.env.VITE_APP_ENV = previous;
+  }
+});
+
+test("a staging DeepFace link never consumes the Bridge request or starts IDKit", async () => {
+  const f = await fixture();
+  const href = "http://localhost/verify" + f.encrypted.query + "&t=deepface&entry_point=qr_code";
+  const route = await routeRequest(href, signal(), () => { throw new Error("Unexpected IDKit flow"); });
+  expect(route).toEqual({ type: "deepface" });
+  expect(f.requests).toEqual([]);
+});
+
+test("connector preserves unpadded keys, bridge defaults, Zoom attribution and normalized callbacks", () => {
+  const url = new URL("https://example.com/verify?i=00000000-0000-0000-0000-000000000001&entry_point=qr_code");
+  url.searchParams.set("k", "A".repeat(43));
+  url.searchParams.set("return_to", "https://EXAMPLE.com");
+  const parsed = parseConnector(url.href);
+  expect(parsed?.key).toEqual(new Uint8Array(32));
+  expect(parsed?.bridgeUrl).toBe("https://bridge.worldcoin.org");
+  expect(parsed?.returnUrl).toBe("https://example.com/");
+  url.searchParams.set("b", "https://staging-bridge.worldcoin.org/");
+  url.searchParams.set("return_to", "");
+  expect(parseConnector(url.href)?.bridgeUrl).toBe("https://staging-bridge.worldcoin.org");
+  expect(parseConnector(url.href)?.returnUrl).toBeUndefined();
+});
+
+test("connector rejects unofficial bridges, duplicates, malformed keys and unsafe callbacks", async () => {
+  const { payload } = await signedRequest();
+  const { query } = await encryptedRequest(payload);
+  const url = new URL("http://localhost" + query);
+  for (const name of ["i", "k", "b", "t", "return_to"]) {
+    const duplicate = new URL(url);
+    duplicate.searchParams.append(name, "value");
+    duplicate.searchParams.append(name, "other");
+    expect(() => parseConnector(duplicate.href)).toThrow("Duplicate connector parameters");
+  }
+  for (const [name, value] of [
+    ["i", "bad"], ["b", "https://evil.example"], ["k", "A".repeat(44)], ["k", "A".repeat(42) + "=="],
+    ["k", "!".repeat(43)], ["return_to", "javascript:alert(1)"], ["return_to", "http://example.com"],
+    ["return_to", "https://user:pass@example.com"], ["return_to", "https://example.com/" + "a".repeat(2048)],
+  ]) {
+    const invalid = new URL(url);
+    invalid.searchParams.set(name, value);
+    expect(() => parseConnector(invalid.href)).toThrow("Invalid World ID connector link");
+  }
   expect(() => returnUrl("https://user:pass@example.com")).toThrow();
   expect(returnUrl("http://localhost:3000/done")).toBe("http://localhost:3000/done");
 });

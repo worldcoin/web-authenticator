@@ -2,9 +2,10 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, mock, spyOn, test }
 import { GlobalRegistrator } from "@happy-dom/global-registrator";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { AuthenticatorAppV1 } from "../App";
-import { signedRequest } from "../../tests/integration/fixtures/request";
+import { routeRequest } from "../lib/request-router";
+import { encryptedRequest, signedRequest } from "../../tests/integration/fixtures/request";
 import { ENVIRONMENTS } from "../../config/environment";
-import type { IncomingRequest } from "../lib/incoming-request";
+import type { IDKitRequest } from "../lib/idkit-request";
 import type { WalletKit, CredentialMetadata } from "../lib/walletkit";
 import { RequestExpiredError } from "../lib/proof-request";
 import { WalletBusyElsewhereError, WalletOpenError } from "../lib/wallet-errors";
@@ -29,8 +30,8 @@ async function fixture(schema: number, available = false) {
   const credential = { credentialId: 1n, issuerSchemaId: BigInt(schema), isExpired: false, expiresAt: BigInt(Math.floor(Date.now()/1000)+3600), genesisIssuedAt: 0n } as CredentialMetadata;
   let records = available ? [credential] : [];
   const calls = { unlocked: 0, prove: 0, deliver: [] as string[], failDelivery: false, listed: 0, deleted: [] as bigint[], failDelete: false, terminated: 0, busy: 0, idle: 0 };
-  const incoming: IncomingRequest = {
-    proof: payload.proof_request, label: "rp_1",
+  const incoming: IDKitRequest = {
+    type: "wld", proof: payload.proof_request, label: "rp_1",
     validate: async () => {}, cancel: async () => {},
     deliver: async proof => { calls.deliver.push(proof); if (calls.failDelivery) throw new Error("Transport unavailable"); },
   };
@@ -44,8 +45,9 @@ async function fixture(schema: number, available = false) {
   // Aborting it is another tab taking the wallet.
   const takeover = new AbortController();
   Object.defineProperty(wallet, "takenOver", { value: takeover.signal });
+  const load: typeof routeRequest = async () => incoming;
   const services = {
-    load: async (): Promise<IncomingRequest | null> => incoming,
+    load,
     open: async () => wallet,
     unlock: async (): Promise<RequestWalletSession> => { calls.unlocked++; return session({ wallet }); },
   };
@@ -54,8 +56,21 @@ async function fixture(schema: number, available = false) {
   }
   /** What a completed enrollment leaves in the wallet. */
   const issue = () => { records = [credential]; };
-  return { services, calls, incoming, wallet, issue, takeover, session };
+  return { services, calls, incoming, wallet, issue, takeover, session, payload };
 }
+test("a DeepFace link clears the key and offers no Presence action or connector callback", async () => {
+  const f = await fixture(11);
+  const { query } = await encryptedRequest(f.payload);
+  visit("/verify" + query + "&t=deepface&return_to=https://example.com");
+  const view = render(<AuthenticatorAppV1 services={{ ...f.services, load: routeRequest }} consent={decidedConsent} />);
+  expect(await view.findByRole("heading", { name: "This request isn’t supported here" })).toBeTruthy();
+  expect(window.location.search).toBe("");
+  expect(view.queryByText("Your selfie")).toBeNull();
+  expect(view.queryByRole("button", { name: "Continue" })).toBeNull();
+  expect(view.queryByRole("link", { name: "Return to the app" })).toBeNull();
+  expect(f.calls.unlocked).toBe(0);
+});
+
 test("unsupported presence requirements stop before passkey setup", async () => {
   const f = await fixture(11); f.incoming.unsupportedReason = "User presence is not implemented.";
   const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
@@ -65,8 +80,8 @@ test("unsupported presence requirements stop before passkey setup", async () => 
 });
 
 test("request intro names the RP only after validation, then starts the check", async () => {
-  const f = await fixture(11); let opened = 0; let resolve!: (request: IncomingRequest) => void;
-  f.services.load = () => new Promise(done => { resolve = done; });
+  const f = await fixture(11); let opened = 0; let resolve!: (request: IDKitRequest) => void;
+  f.services.load = (_href, _signal, onIDKit) => new Promise(done => { onIDKit(); resolve = done; });
   const open = f.services.open; f.services.open = async (...args) => { opened++; return open(...args); };
   window.history.replaceState(null, "", "/verify?t=wld&i=550e8400-e29b-41d4-a716-446655440000&k=a2V5");
   const view = render(<AuthenticatorAppV1 services={f.services} consent={decidedConsent} />);
