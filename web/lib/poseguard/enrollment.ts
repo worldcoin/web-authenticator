@@ -36,7 +36,7 @@ const CAMERA_START_TIMEOUT_MS = 45_000;
 const TEE_CAPTURE_TIMEOUT_MS = 180_000;
 // selfie-enrollment's MAX_PACKAGE_BYTES plus the sealed box's ephemeral key and tag.
 const SEALED_BOX_OVERHEAD = 32 + 16;
-const MAX_CUSTODY_BYTES = 8 * 1024 * 1024 + 256 * 1024 + SEALED_BOX_OVERHEAD;
+const MAX_ENCRYPTED_FACE_PCP_BYTES = 8 * 1024 * 1024 + 256 * 1024 + SEALED_BOX_OVERHEAD;
 
 type PoseGuardCamera = Awaited<ReturnType<typeof preparePoseGuardCamera>>;
 
@@ -161,7 +161,7 @@ export function createPresenceEnrollment(
   prepareCamera = preparePoseGuardCamera,
   indexerSyncDelays = INDEXER_SYNC_DELAYS_MS,
 ): PresenceEnrollment {
-  let submitted: { receipt: EnrollmentReceipt; factor: string; custody: Uint8Array } | undefined;
+  let submitted: { receipt: EnrollmentReceipt; factor: string; encryptedFacePcp: Uint8Array } | undefined;
   // The issuer's final answer for `submitted`: it issues nothing for a duplicate face.
   let duplicate = false;
   let saved = false;
@@ -169,11 +169,11 @@ export function createPresenceEnrollment(
   let inFlight = false;
 
   function discardSubmission() {
-    submitted?.custody.fill(0);
+    submitted?.encryptedFacePcp.fill(0);
     submitted = undefined;
   }
   onAbort(walletSignal, () => {
-    // The waiter reports write failures. Either outcome ends custody ownership on close.
+    // Wait for the write to settle before clearing the encrypted Face PCP.
     if (savePromise) void savePromise.then(discardSubmission, discardSubmission);
     else discardSubmission();
   });
@@ -195,7 +195,7 @@ export function createPresenceEnrollment(
         return await waitForSave(savePromise, signal);
       }
       if (!submitted) {
-        const { capture, custody, blindingFactor, authorization } = await capturePoseGuard(
+        const { capture, encryptedFacePcp, blindingFactor, authorization } = await capturePoseGuard(
           wallet, issuer, video, signal, update, prepareCamera, indexerSyncDelays,
         );
         try {
@@ -204,10 +204,10 @@ export function createPresenceEnrollment(
           const receipt = await logPoseGuardStep("signup_submit", () =>
             submitEnrollment(capture, authorization, signupOptions, receipt => {
               // Keep the capture ID even if the server accepted the PUT and the response was lost.
-              submitted = { receipt, factor: blindingFactor, custody };
+              submitted = { receipt, factor: blindingFactor, encryptedFacePcp };
             }),
           );
-          submitted = { receipt, factor: blindingFactor, custody };
+          submitted = { receipt, factor: blindingFactor, encryptedFacePcp };
         } catch (error) {
           const status = error instanceof SignupServiceError ? error.status : undefined;
           const rejected = status !== undefined && status >= 400 && status < 500 && status !== 408;
@@ -217,7 +217,7 @@ export function createPresenceEnrollment(
           throw error;
         } finally {
           if (walletSignal.aborted) discardSubmission();
-          if (!submitted) custody.fill(0);
+          if (!submitted) encryptedFacePcp.fill(0);
           authorization.proofCbor.fill(0);
         }
       }
@@ -225,7 +225,7 @@ export function createPresenceEnrollment(
       update(checking());
       try {
         signal.throwIfAborted();
-        const { receipt, factor, custody } = submitted;
+        const { receipt, factor, encryptedFacePcp } = submitted;
         const result = await pollEnrollment(receipt, signupOptions);
         if (result.state !== "completed") {
           // A failed capture can be retaken. A duplicate face stays one, so its result is kept.
@@ -239,7 +239,7 @@ export function createPresenceEnrollment(
           try {
             update(checking());
             signal.throwIfAborted();
-            await wallet.storeCredential(credential, factor, custody, 11n);
+            await wallet.storeCredential(credential, factor, encryptedFacePcp, 11n);
             saved = true;
             savePromise = undefined;
           } finally {
@@ -342,10 +342,10 @@ async function capturePoseGuard(
     ]);
     camera.signal.throwIfAborted();
     assertEnrollmentChallengeLive(authorization.challenge);
-    const { capture, custody } = await captureAttestedEnrollment(wallet, issuer.policy, sub, camera, signal, update);
+    const { capture, encryptedFacePcp } = await captureAttestedEnrollment(wallet, issuer.policy, sub, camera, signal, update);
     // The caller takes ownership of the proof bytes for submission.
     proofCbor = undefined;
-    return { capture, custody, blindingFactor, authorization };
+    return { capture, encryptedFacePcp, blindingFactor, authorization };
   } finally {
     setup.abort();
     openedCamera?.close();
@@ -364,7 +364,7 @@ async function captureAttestedEnrollment(
   const diagnostics = import.meta.env.POSEGUARD_DIAGNOSTICS ? recordCaptureAttempt() : undefined;
   const enrollmentSignal = AbortSignal.any([signal, AbortSignal.timeout(TEE_CAPTURE_TIMEOUT_MS)]);
   let images: PoseGuardImages | undefined;
-  let custody: Uint8Array | undefined;
+  let encryptedFacePcp: Uint8Array | undefined;
 
   try {
     update({ phase: "checking", title: "Getting ready", hint: "", progress: 0, cameraReady: true });
@@ -389,7 +389,7 @@ async function captureAttestedEnrollment(
     ).then(result => {
       if (result.status === "success") {
         if (enrollmentSignal.aborted) result.enrollment.encryptedCustody.fill(0);
-        else custody = result.enrollment.encryptedCustody;
+        else encryptedFacePcp = result.enrollment.encryptedCustody;
       }
       return result;
     });
@@ -416,12 +416,12 @@ async function captureAttestedEnrollment(
         walletSubjectMatches: true,
       });
     }
-    if (!custody || custody.byteLength <= SEALED_BOX_OVERHEAD || custody.byteLength > MAX_CUSTODY_BYTES) {
-      throw new Error("Invalid encrypted selfie custody package.");
+    if (!encryptedFacePcp || encryptedFacePcp.byteLength <= SEALED_BOX_OVERHEAD || encryptedFacePcp.byteLength > MAX_ENCRYPTED_FACE_PCP_BYTES) {
+      throw new Error("Invalid encrypted Face PCP.");
     }
-    return { capture, custody };
+    return { capture, encryptedFacePcp };
   } catch (error) {
-    custody?.fill(0);
+    encryptedFacePcp?.fill(0);
     // Keeps a TEE verdict already recorded; otherwise marks where the attempt ended.
     diagnostics?.failed(error);
     throw error;

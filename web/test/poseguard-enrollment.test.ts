@@ -271,11 +271,11 @@ test("submits the attested capture once, resumes from the matching receipt and s
         expect(args).toEqual([ENROLLMENT_NONCE, WEB_ENROLLMENT_CONTEXT, "0x2f", "0x1f"]);
         return proof;
       },
-      async storeCredential(bytes: Uint8Array, factor: string, custody: Uint8Array, schema: bigint) {
+      async storeCredential(bytes: Uint8Array, factor: string, encryptedFacePcp: Uint8Array, schema: bigint) {
         expect([...bytes]).toEqual([1, 2]);
         expect(factor).toBe("0x2f");
         expect(schema).toBe(11n);
-        expect(custody).toEqual(new Uint8Array(64).fill(10));
+        expect(encryptedFacePcp).toEqual(new Uint8Array(64).fill(10));
         stored++;
       },
       async enrollSelfieWithPoseGuard(_config: string, sub: string, capture: PoseGuardCapture, signal: AbortSignal) {
@@ -387,7 +387,7 @@ test.each(["succeeds", "fails"] as const)("resumes a credential save that %s aft
   let puts = 0;
   let polls = 0;
   let credentialBytes: Uint8Array | undefined;
-  let custodyBytes: Uint8Array | undefined;
+  let storedFacePcp: Uint8Array | undefined;
   const server = Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -415,8 +415,8 @@ test.each(["succeeds", "fails"] as const)("resumes a credential save that %s aft
           enrollment: { fields: capture.fields, attestationHeader: capture.attestation_header, encryptedCustody: new Uint8Array(64).fill(1) },
         } as const;
       },
-      async storeCredential(bytes: Uint8Array, _factor: string, custody: Uint8Array) {
-        custodyBytes = custody;
+      async storeCredential(bytes: Uint8Array, _factor: string, encryptedFacePcp: Uint8Array) {
+        storedFacePcp = encryptedFacePcp;
         writes++;
         credentialBytes = bytes;
         queueMicrotask(() => deadline.abort(new DOMException("Save wait timed out", "TimeoutError")));
@@ -431,7 +431,7 @@ test.each(["succeeds", "fails"] as const)("resumes a credential save that %s aft
 
     await expect(attempt()).resolves.toBe("pending");
     expect(credentialBytes).toEqual(Uint8Array.of(1, 2));
-    expect(custodyBytes).toEqual(new Uint8Array(64).fill(1));
+    expect(storedFacePcp).toEqual(new Uint8Array(64).fill(1));
 
     if (outcome === "succeeds") {
       const retry = attempt();
@@ -446,9 +446,9 @@ test.each(["succeeds", "fails"] as const)("resumes a credential save that %s aft
     }
     expect({ puts, polls, writes }).toEqual({ puts: 1, polls: 1, writes: 1 });
     expect(credentialBytes).toEqual(new Uint8Array(2));
-    expect(custodyBytes).toEqual(new Uint8Array(64).fill(outcome === "succeeds" ? 0 : 1));
+    expect(storedFacePcp).toEqual(new Uint8Array(64).fill(outcome === "succeeds" ? 0 : 1));
     session.abort();
-    expect(custodyBytes).toEqual(new Uint8Array(64));
+    expect(storedFacePcp).toEqual(new Uint8Array(64));
   } finally {
     timeout.mockRestore();
     write.resolve();
@@ -591,9 +591,9 @@ test.each(["proof fails", "capture cancelled"] as const)("closes the camera and 
   }
 });
 
-test.each([0, 48, 8_650_801])("rejects a %i-byte custody package before signup", async size => {
+test.each([0, 48, 8_650_801])("rejects a %i-byte Face PCP before signup", async size => {
   const capture = enrollmentCapture();
-  const encryptedCustody = new Uint8Array(size).fill(1);
+  const encryptedFacePcp = new Uint8Array(size).fill(1);
   const signal = new AbortController().signal;
   const wallet = {
     async prepareCredential() { return { sub: "0x1f", blindingFactor: "0x2f" }; },
@@ -601,7 +601,7 @@ test.each([0, 48, 8_650_801])("rejects a %i-byte custody package before signup",
     async enrollSelfieWithPoseGuard(_config: string, _sub: string, collect: PoseGuardCapture, signal: AbortSignal) {
       await collect(prompt, signal);
       return { status: "success", enrollment: {
-        fields: capture.fields, attestationHeader: capture.attestation_header, encryptedCustody,
+        fields: capture.fields, attestationHeader: capture.attestation_header, encryptedCustody: encryptedFacePcp,
       } };
     },
   };
@@ -609,9 +609,9 @@ test.each([0, 48, 8_650_801])("rejects a %i-byte custody package before signup",
     signal, async (_video, signal) => ({ signal, close() {}, readFrame: cameraFrames().readFrame }));
   const fetched = spyOn(globalThis, "fetch").mockResolvedValue(enrollmentChallengeResponse());
   try {
-    await expect(run({} as HTMLVideoElement, signal, () => {})).rejects.toThrow("Invalid encrypted selfie custody package");
+    await expect(run({} as HTMLVideoElement, signal, () => {})).rejects.toThrow("Invalid encrypted Face PCP");
     expect(fetched).toHaveBeenCalledTimes(1);
-    expect(encryptedCustody.some(byte => byte !== 0)).toBe(false);
+    expect(encryptedFacePcp.some(byte => byte !== 0)).toBe(false);
   } finally {
     fetched.mockRestore();
   }

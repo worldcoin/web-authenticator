@@ -29,7 +29,7 @@ export interface InitializeOptions extends WorkerOptions {
 const nowSeconds = () => BigInt(Math.floor(Date.now() / 1000))
 
 // Reproduce the same X25519 recipient on unlock without retaining the seed or private key.
-function faceCustodyPublicKey(seed: Uint8Array) {
+function deriveFacePcpPublicKey(seed: Uint8Array) {
 	const info = new TextEncoder().encode('world-id/web-authenticator/face-custody/v1')
 	const secret = hkdf(sha256, seed, undefined, info, 32)
 	try {
@@ -42,7 +42,7 @@ function faceCustodyPublicKey(seed: Uint8Array) {
 /** Owns the account session; all Rust objects remain in the published worker. */
 export class WalletKit {
 	private authenticator?: Authenticator
-	private custodyPublicKey?: Uint8Array
+	private facePcpPublicKey?: Uint8Array
 	private registration?: InitializingAuthenticator
 
 	constructor(
@@ -98,7 +98,7 @@ export class WalletKit {
 
 	async initializeAuthenticator(seed: Uint8Array, now = nowSeconds()) {
 		if (this.authenticator) throw new Error('Authenticator already initialized')
-		const custodyPublicKey = faceCustodyPublicKey(seed)
+		const facePcpPublicKey = deriveFacePcpPublicKey(seed)
 		const artifacts = await this.client.EmbeddedZkArtifacts.new()
 		let authenticator: Authenticator | undefined
 		try {
@@ -111,7 +111,7 @@ export class WalletKit {
 				return this.openAuthenticator(seed, artifacts)
 			})
 			await authenticator.initStorage(now)
-			this.custodyPublicKey = custodyPublicKey
+			this.facePcpPublicKey = facePcpPublicKey
 			this.authenticator = authenticator
 		} catch (error) {
 			authenticator?.free()
@@ -166,8 +166,8 @@ export class WalletKit {
 	}
 
 	enrollSelfieWithPoseGuard(config: string, sub: string, capture: PoseGuardCapture, signal: AbortSignal) {
-		if (!this.custodyPublicKey) throw new Error('Initialize the authenticator first')
-		return this.client.enrollSelfieWithPoseGuard(config, sub, this.custodyPublicKey.slice(), capture, { signal });
+		if (!this.facePcpPublicKey) throw new Error('Initialize the authenticator first')
+		return this.client.enrollSelfieWithPoseGuard(config, sub, this.facePcpPublicKey.slice(), capture, { signal });
 	}
 
 	async proveCredentialSub(nonce: string, context: string, factor: string, sub: string, now = nowSeconds()) {

@@ -16,7 +16,7 @@ function fixture(actualSubject = SUBJECT_HEX, computedSubject = SUBJECT_HEX) {
 		free: () => freed.push(name),
 	})
 	let writes = 0
-	let custodyKey: Uint8Array | undefined
+	let facePcpPublicKey: Uint8Array | undefined
 	let failInit = false
 	let failSub = false
 	let proofJson = JSON.stringify({ ...proofResponse('11'), responses: [proofResponse('11').responses[0], proofResponse('128').responses[0]] })
@@ -45,7 +45,7 @@ function fixture(actualSubject = SUBJECT_HEX, computedSubject = SUBJECT_HEX) {
 		free: () => freed.push('authenticator'),
 	}
 	const client = {
-		enrollSelfieWithPoseGuard: async (_config: string, _sub: string, key: Uint8Array) => { custodyKey = key },
+		enrollSelfieWithPoseGuard: async (_config: string, _sub: string, key: Uint8Array) => { facePcpPublicKey = key },
 		EmbeddedZkArtifacts: { new: async () => ({ free: () => freed.push('artifacts') }) },
 		Authenticator: { initWithDefaults: async () => authenticator },
 		Credential: { fromBytes: async () => credential },
@@ -57,8 +57,8 @@ function fixture(actualSubject = SUBJECT_HEX, computedSubject = SUBJECT_HEX) {
 		ProofRequest: { fromJson: async () => ({ free: () => freed.push('request') }) },
 	} as unknown as PublishedWalletKit
 	const store = {
-		storeCredential: async (_credential: unknown, _factor: unknown, _expiry: bigint, custody: Uint8Array) => {
-			assert.deepEqual(custody, Uint8Array.of(10, 11))
+		storeCredential: async (_credential: unknown, _factor: unknown, _expiry: bigint, associatedData: Uint8Array) => {
+			assert.deepEqual(associatedData, Uint8Array.of(10, 11))
 			writes++
 			return BigInt(7)
 		},
@@ -69,7 +69,7 @@ function fixture(actualSubject = SUBJECT_HEX, computedSubject = SUBJECT_HEX) {
 		freed,
 		parsedFields,
 		writes: () => writes,
-		custodyKey: () => custodyKey,
+		facePcpPublicKey: () => facePcpPublicKey,
 		failInit: () => {
 			failInit = true
 		},
@@ -158,7 +158,7 @@ test('reopening the wallet reproduces its enrollment recipient after clearing th
 		await f.wallet.initializeAuthenticator(seed)
 		seed.fill(0)
 		await f.wallet.enrollSelfieWithPoseGuard('{}', '0x1', async () => { throw new Error('unexpected capture') }, new AbortController().signal)
-		return f.custodyKey()
+		return f.facePcpPublicKey()
 	}
 	// Independent HKDF-SHA256 and X25519 vector from Node crypto.
 	const key = await recipient(0)
