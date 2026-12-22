@@ -175,6 +175,31 @@ test("zeroes the encoded PNGs when the capture is aborted while an encode is pen
 });
 
 test.each([
+  { central: { pitch: 19, yaw: 17 }, turn: { yaw: 20, pitch: 30 }, lookYaw: 10, encoded: [2, 5, 8, 11] },
+  { central: { pitch: -5 }, turn: { yaw: 70, pitch: -30 }, lookYaw: -10, encoded: [2, 5, 8, 11] },
+  { central: { pitch: 20 }, encoded: [] },
+  { central: { pitch: -6 }, encoded: [] },
+  { central: { yaw: -18 }, encoded: [] },
+  { turn: { yaw: 19, pitch: 0 }, encoded: [2] },
+  { turn: { yaw: 71, pitch: 0 }, encoded: [2] },
+  { turn: { yaw: 30, pitch: 31 }, encoded: [2] },
+  { lookYaw: 11, encoded: [2, 5] },
+])("gates on yaw and pitch while ignoring roll for %o", async ({ central, turn, lookYaw = 0, encoded }) => {
+  const camera = cameraFrames();
+  const capture = collectPoseGuardImages(prompt, new AbortController().signal, async () => {
+    const frame = await camera.readFrame();
+    const { pose } = frame;
+    if (!pose) return frame;
+    const angles = pose.yaw ? turn && { yaw: Math.sign(pose.yaw) * turn.yaw, pitch: turn.pitch }
+      : pose.pitch ? { yaw: lookYaw } : central;
+    return { ...frame, pose: { ...pose, ...angles, roll: 50 } };
+  }, () => {});
+  if (encoded.length === 4) await capture;
+  else await expect(capture).rejects.toThrow("PoseGuard requested an unexpected frame.");
+  expect(camera.encoded).toEqual([...encoded]);
+});
+
+test.each([
   { label: "two targets", targets: prompt.targets.slice(0, 2) },
   { label: "a yaw beyond 35°", targets: [{ targetPitch: 0, targetYaw: 36 }, ...prompt.targets.slice(1)] },
   { label: "a pitch beyond 20°", targets: [{ targetPitch: -21, targetYaw: 0 }, ...prompt.targets.slice(1)] },
