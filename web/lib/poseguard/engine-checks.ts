@@ -2,14 +2,14 @@ import { ENGINE_FRAMING_V1 } from "../rgbnet";
 import type { PoseObservation } from "./types";
 
 /**
- * The TEE worker's (v0.3.0) PoseGuard selfie pose and illumination checks, in FaceEngine signs (positive pitch points up).
- * The TEE stays authoritative; the dev diagnostics check captured frames against these.
+ * The TEE worker's PoseGuard selfie pose and illumination checks, in FaceEngine signs (positive pitch points up).
+ * The TEE stays authoritative; the capture gate and the dev diagnostics check frames against these.
  */
 export const ENGINE_POSE_V1 = Object.freeze({
   // HeadPoseValidator on the central frame: every bound is exclusive.
   central: { maxYaw: 18, minPitch: -20, maxPitch: 6, maxRoll: 45 },
-  // PoseGuardModel on each challenge frame: deviation from the target, whose roll is 0.
-  challengeTolerance: 10,
+  // pose_guard_selfie.yaml in biometric-engines-worker v0.6.3. Challenge limits are inclusive.
+  challenge: { short: 10, past: 40, pitch: 30, yaw: 10, roll: 10 },
 });
 
 export const ENGINE_ILLUMINATION_V1 = Object.freeze({ minMean: 40, maxMean: 200, maxVariance: 0.08 });
@@ -52,29 +52,13 @@ export function engineChecks(
   const { pose, width, height, target } = frame;
   const { minRelativeSize, maxRelativeSize, minResolutionPx, edgeMargin } = ENGINE_FRAMING_V1;
   const boxWidth = pose.right - pose.left, boxHeight = pose.bottom - pose.top;
-  const angles = enginePose(pose);
   const checks: EngineCheck[] = [
     check("face_bbox_size_validator", "FaceTooSmall", Math.min(boxWidth, boxHeight), `> ${minRelativeSize}`, value => value > minRelativeSize),
     check("face_bbox_size_validator", "FaceTooBig", Math.max(boxWidth, boxHeight), `< ${maxRelativeSize}`, value => value < maxRelativeSize),
     check("face_bbox_resolution_validator", "FaceResolutionTooLow", Math.min(boxWidth * width, boxHeight * height), `> ${minResolutionPx} px`, value => value > minResolutionPx),
     alignmentCheck(pose, edgeMargin),
+    ...poseChecks(pose, target),
   ];
-  if (target) {
-    const tolerance = ENGINE_POSE_V1.challengeTolerance;
-    checks.push(
-      check("poseguard yaw", "PoseGuardTargetMismatch", Math.abs(angles.yaw - target.yaw), `≤ ${tolerance}°`, value => value <= tolerance),
-      check("poseguard pitch", "PoseGuardTargetMismatch", Math.abs(angles.pitch - target.pitch), `≤ ${tolerance}°`, value => value <= tolerance),
-      check("poseguard roll", "PoseGuardTargetMismatch", Math.abs(angles.roll), `≤ ${tolerance}°`, value => value <= tolerance),
-    );
-  } else {
-    const { maxYaw, minPitch, maxPitch, maxRoll } = ENGINE_POSE_V1.central;
-    checks.push(
-      check("head_pose_validator", "HeadPoseYaw", Math.abs(angles.yaw), `< ${maxYaw}°`, value => value < maxYaw),
-      check("head_pose_validator", angles.pitch >= maxPitch ? "HeadPosePitchTooHigh" : "HeadPosePitchTooLow",
-        angles.pitch, `${minPitch}° … ${maxPitch}° (up is positive)`, value => value > minPitch && value < maxPitch),
-      check("head_pose_validator", "HeadPoseRoll", Math.abs(angles.roll), `< ${maxRoll}°`, value => value < maxRoll),
-    );
-  }
   if (pixels) {
     const { mean, variance } = faceIllumination(pixels, width, height, pose);
     const { minMean, maxMean, maxVariance } = ENGINE_ILLUMINATION_V1;
@@ -118,6 +102,39 @@ function alignmentCheck(box: Pick<PoseObservation, "left" | "top" | "right" | "b
   ];
   const closest = edges.reduce((nearest, edge) => edge.gap < nearest.gap ? edge : nearest);
   return check("face_alignment_validator", closest.reason, closest.gap, `≥ ${edgeMargin}`, value => value >= edgeMargin);
+}
+
+export function poseChecks(pose: PoseObservation, target: EngineTarget | null): [EngineCheck, EngineCheck, EngineCheck] {
+  const angles = enginePose(pose);
+  if (target) {
+    const { roll: tolerance } = ENGINE_POSE_V1.challenge;
+    return [
+      challengeAxisCheck("yaw", angles.yaw, target),
+      challengeAxisCheck("pitch", angles.pitch, target),
+      check("poseguard roll", "PoseGuardTargetMismatch", Math.abs(angles.roll), `≤ ${tolerance}°`, value => value <= tolerance),
+    ];
+  } else {
+    const { maxYaw, minPitch, maxPitch, maxRoll } = ENGINE_POSE_V1.central;
+    return [
+      check("head_pose_validator", "HeadPoseYaw", Math.abs(angles.yaw), `< ${maxYaw}°`, value => value < maxYaw),
+      check("head_pose_validator", angles.pitch >= maxPitch ? "HeadPosePitchTooHigh" : "HeadPosePitchTooLow",
+        angles.pitch, `${minPitch}° … ${maxPitch}° (up is positive)`, value => value > minPitch && value < maxPitch),
+      check("head_pose_validator", "HeadPoseRoll", Math.abs(angles.roll), `< ${maxRoll}°`, value => value < maxRoll),
+    ];
+  }
+}
+
+/** Signed progress past a nonzero target is negative when the user stopped short. */
+function challengeAxisCheck(axis: "pitch" | "yaw", angle: number, target: EngineTarget): EngineCheck {
+  const goal = target[axis];
+  const { short, past } = ENGINE_POSE_V1.challenge;
+  if (goal === 0) {
+    const drift = ENGINE_POSE_V1.challenge[axis];
+    return check(`poseguard ${axis}`, "PoseGuardTargetMismatch", Math.abs(angle), `≤ ${drift}°`, value => value <= drift);
+  }
+  const delta = Math.sign(goal) * (angle - goal);
+  return check(`poseguard ${axis}`, "PoseGuardTargetMismatch", delta, `−${short}° … +${past}° past target`,
+    value => value >= -short && value <= past);
 }
 
 function check(name: string, reason: string, value: number, limit: string, passes: (value: number) => boolean): EngineCheck {

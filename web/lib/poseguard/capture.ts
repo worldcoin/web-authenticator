@@ -3,7 +3,7 @@ import { abortable, pause } from "../async";
 import { logPoseGuardEvent, logPoseGuardStep } from "../flow-logging";
 import { isFaceTooSmall } from "../rgbnet";
 import { grabFrame, type CaptureState } from "../selfie-capture";
-import type { EngineTarget } from "./engine-checks";
+import { poseChecks, type EngineTarget } from "./engine-checks";
 import type { ImageSize, PoseGate, PoseGuardImages, PoseGuardPrompt, PoseObservation, PoseTarget } from "./types";
 import { openPngEncoder, openPoseDetector } from "./worker";
 
@@ -152,7 +152,8 @@ export async function collectPoseGuardImages(
     for (const issuedTarget of steps) {
       active.throwIfAborted();
       // Positive pitch points up in FaceEngine and down in the browser estimate.
-      const target = issuedTarget && { pitch: -issuedTarget.targetPitch, yaw: issuedTarget.targetYaw };
+      const engineTarget = issuedTarget && { pitch: issuedTarget.targetPitch, yaw: issuedTarget.targetYaw };
+      const target = engineTarget && { pitch: -engineTarget.pitch, yaw: engineTarget.yaw };
       const title = target ? turnInstruction(target) : "Look straight";
       const requiredMs = target ? TARGET_HOLD_MS : CENTRAL_HOLD_MS;
       const completed = encodes.length;
@@ -175,7 +176,7 @@ export async function collectPoseGuardImages(
           active.throwIfAborted();
           if (frame.timestamp <= lastTimestamp || frame.timestamp - lastTimestamp > SAMPLE_GAP_MS) alignedSince = undefined;
           lastTimestamp = frame.timestamp;
-          const gate = frame.stale ? "stale" : poseGate(frame.pose, target, frame.dimensions.png);
+          const gate = frame.stale ? "stale" : poseGate(frame.pose, engineTarget, frame.dimensions.png);
           observer?.gated(phase.poseStep.index, gate);
           const aligned = gate === "aligned";
           alignedSince = aligned ? (alignedSince ?? frame.timestamp) : undefined;
@@ -204,7 +205,7 @@ export async function collectPoseGuardImages(
                 if (!observer || !pose) return bytes;
                 try {
                   observer.captured({
-                    step, target: issuedTarget && { pitch: issuedTarget.targetPitch, yaw: issuedTarget.targetYaw },
+                    step, target: engineTarget,
                     pose, png: bytes, size: dimensions.png, heldMs: Math.round(heldMs), durationMs,
                     encodeMs: Math.round(performance.now() - heldAt),
                   });
@@ -226,7 +227,7 @@ export async function collectPoseGuardImages(
               });
             }
           } else {
-            update({ ...phase, title: gate === "too_small" ? "Move closer" : title, phase: "framing", hint: "", progress: completed / steps.length });
+            update({ ...phase, title: gate === "too_small" ? "Move closer" : gate === "roll" ? "Keep your head level" : title, phase: "framing", hint: "", progress: completed / steps.length });
           }
         } finally {
           frame.release();
@@ -256,15 +257,15 @@ export function poseDirection(target: PoseTarget): { degrees: number; label: str
   return { degrees, label: DIRECTIONS[Math.round(degrees / 45) % 8] };
 }
 
-function poseGate(pose: PoseObservation | null, target: PoseTarget | null, [width, height]: ImageSize): PoseGate {
+function poseGate(pose: PoseObservation | null, target: EngineTarget | null, [width, height]: ImageSize): PoseGate {
   if (!pose) return "no_estimate";
-  const { left, right, top, bottom, pitch, yaw } = pose;
+  const { left, right, top, bottom } = pose;
   if (left < 0.02 || right > 0.98 || top < 0.02 || bottom > 0.98) return "framing";
   if (isFaceTooSmall(right - left, bottom - top, width, height)) return "too_small";
-  const yawMatches = Math.abs(yaw - (target?.yaw ?? 0)) <= (target ? 8 : 6);
-  const pitchMatches = Math.abs(pitch - (target?.pitch ?? 0)) <= (target ? 8 : 10);
-  if (!pitchMatches) return yawMatches ? "pitch" : "pitch_and_yaw";
-  return yawMatches ? "aligned" : "yaw";
+  const [yaw, pitch, roll] = poseChecks(pose, target);
+  if (!pitch.passed) return yaw.passed ? "pitch" : "pitch_and_yaw";
+  if (!yaw.passed) return "yaw";
+  return roll.passed ? "aligned" : "roll";
 }
 
 /** `createImageBitmap` copies a canvas's pixels before it returns, so the canvas may be cleared straight after. */
