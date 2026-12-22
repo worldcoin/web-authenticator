@@ -3,7 +3,7 @@ import { abortable, pause } from "../async";
 import { logPoseGuardEvent, logPoseGuardStep } from "../flow-logging";
 import { isFaceTooSmall } from "../rgbnet";
 import { grabFrame, type CaptureState } from "../selfie-capture";
-import { poseChecks, type EngineTarget } from "./engine-checks";
+import { yawPitchChecks, type EngineTarget } from "./engine-checks";
 import type { ImageSize, PoseGate, PoseGuardImages, PoseGuardPrompt, PoseObservation, PoseTarget } from "./types";
 import { openPngEncoder, openPoseDetector } from "./worker";
 
@@ -227,7 +227,7 @@ export async function collectPoseGuardImages(
               });
             }
           } else {
-            update({ ...phase, title: gate === "too_small" ? "Move closer" : gate === "roll" ? "Keep your head level" : title, phase: "framing", hint: "", progress: completed / steps.length });
+            update({ ...phase, title: gate === "too_small" ? "Move closer" : title, phase: "framing", hint: "", progress: completed / steps.length });
           }
         } finally {
           frame.release();
@@ -262,10 +262,9 @@ function poseGate(pose: PoseObservation | null, target: EngineTarget | null, [wi
   const { left, right, top, bottom } = pose;
   if (left < 0.02 || right > 0.98 || top < 0.02 || bottom > 0.98) return "framing";
   if (isFaceTooSmall(right - left, bottom - top, width, height)) return "too_small";
-  const [yaw, pitch, roll] = poseChecks(pose, target);
+  const [yaw, pitch] = yawPitchChecks(pose, target);
   if (!pitch.passed) return yaw.passed ? "pitch" : "pitch_and_yaw";
-  if (!yaw.passed) return "yaw";
-  return roll.passed ? "aligned" : "roll";
+  return yaw.passed ? "aligned" : "yaw";
 }
 
 /** `createImageBitmap` copies a canvas's pixels before it returns, so the canvas may be cleared straight after. */

@@ -15,7 +15,7 @@ export type PoseTarget = Pick<PoseObservation, "pitch" | "yaw">;
 
 export type ImageSize = readonly [width: number, height: number];
 
-export type PoseGate = "no_estimate" | "stale" | "framing" | "too_small" | "pitch" | "yaw" | "pitch_and_yaw" | "roll" | "aligned";
+export type PoseGate = "no_estimate" | "stale" | "framing" | "too_small" | "pitch" | "yaw" | "pitch_and_yaw" | "aligned";
 
 export type PoseWorkerRequest =
   | { type: "init" }
